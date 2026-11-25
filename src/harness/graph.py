@@ -2,11 +2,13 @@
 
 Data Flow:
     START -> ``context_controller`` (loads Procedural Memory & runs Auto-Compaction if >= 70% budget)
-          -> ``planner`` (checks Temporal Semantic Memory & decomposes query into 2-4 ``SubQueryTask``)
+          -> ``planner`` (checks Temporal Semantic Memory & decomposes query into 2-4 ``SubQueryTask``;
+             on later rounds re-plans only the sub-queries the gate could not ground)
           -> [conditional fan-out via ``Send("subagent_worker", task)`` x N in parallel]
-          -> ``verification_gate`` (validates citations & updates ``current_token_estimate``)
-          -> (conditional loop back to ``context_controller`` if ``needs_more_research`` else ``synthesizer``)
-          -> ``synthesizer`` -> END.
+          -> ``verification_gate`` (2-tier citation + entailment check; sets ``needs_more_research``)
+          -> loop back to ``context_controller`` while ungrounded sub-queries remain (bounded by
+             ``max_research_iterations``), else ``memory_commit`` (writes verified claims to Tier 2)
+          -> ``synthesizer`` -> ``learn`` (episode log + procedural rule distillation) -> END.
 
 Design Rationale:
     Using LangGraph's ``Send`` API with the ``merge_or_clear_evidence_cards`` reducer runs each
@@ -22,7 +24,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from src.config import get_settings
+from src.harness import tools
+from src.harness.committer import MemoryCommitter
 from src.harness.compactor import ContextBudgetController
+from src.harness.distiller import SessionDistiller
 from src.harness.llm import generate_text, has_valid_gemini_key
 from src.harness.planner import QueryPlanner
 from src.harness.subagent import IsolatedSubAgentWorker
@@ -33,7 +38,12 @@ from src.observability.tracing import (
     trace_harness_session,
     update_span_io,
 )
-from src.schemas.state import CLEAR_CARDS_SENTINEL, HarnessState, SubQueryTask
+from src.schemas.state import (
+    CLEAR_CARDS_SENTINEL,
+    HarnessState,
+    SubQueryTask,
+    grounded_evidence_cards,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +64,14 @@ def build_harness_graph(
     )
     planner = QueryPlanner(use_llm=use_llm)
     subagent_worker = IsolatedSubAgentWorker(top_k=top_k_per_subquery, use_llm=use_llm)
-    verifier = VerificationGate(grounding_threshold=settings.grounding_confidence_threshold)
+    verifier = VerificationGate(
+        grounding_threshold=settings.grounding_confidence_threshold,
+        use_llm=use_llm,
+        # Late-bound so tests (and a future real MCP client) can swap the tool gateway function.
+        chunk_fetcher=lambda chunk_id: tools.get_chunk_by_id(chunk_id),
+    )
+    committer = MemoryCommitter()
+    distiller = SessionDistiller(use_llm=use_llm)
 
     def context_controller_node(state: HarnessState) -> dict[str, Any]:
         compacted = compactor.compact_state(state)
@@ -98,11 +115,32 @@ def build_harness_graph(
         return {"evidence_cards": [card]}
 
     def verification_gate_node(state: HarnessState) -> dict[str, Any]:
-        card_claims, rejected = verifier.verify_cards(state.evidence_cards)
+        # Only cards that have not been gated yet: re-verifying old cards each round would
+        # duplicate rejected claims and waste judge calls.
+        new_cards = [c for c in state.evidence_cards if c.sub_query_id not in state.gated_sub_query_ids]
+        per_card = verifier.verify_by_card(new_cards)
+
+        rejected: list = []
+        card_claims: list = []
+        feedback: list[str] = []
+        for card in new_cards:
+            card_verified, card_rejected = per_card[card.sub_query_id]
+            card_claims.extend(card_verified)
+            rejected.extend(card_rejected)
+            # A degraded card means "LLM unavailable": retrying cannot help, so do not loop on it.
+            if not card_verified and not card.degraded:
+                feedback.append(card.sub_query)
+
         seen = {(c.entity, c.attribute, c.source_chunk_id) for c in state.verified_claims}
-        merged_verified = list(state.verified_claims) + [
-            c for c in card_claims if (c.entity, c.attribute, c.source_chunk_id) not in seen
-        ]
+        fresh: list = []
+        for c in card_claims:
+            key = (c.entity, c.attribute, c.source_chunk_id)
+            if key not in seen:
+                seen.add(key)
+                fresh.append(c)
+        merged_verified = list(state.verified_claims) + fresh
+        needs_more = bool(feedback) and state.iteration_count < settings.max_research_iterations
+
         completed_sub_queries = [
             sq.model_copy(update={"completed": True}) for sq in state.sub_queries
         ]
@@ -117,9 +155,26 @@ def build_harness_graph(
             "sub_queries": completed_sub_queries,
             "verified_claims": merged_verified,
             "rejected_claims": next_state.rejected_claims,
+            "pending_commit_claims": list(state.pending_commit_claims) + fresh,
+            "gated_sub_query_ids": list(state.gated_sub_query_ids)
+            + [c.sub_query_id for c in new_cards],
+            "verification_feedback": feedback if needs_more else [],
             "current_token_estimate": compactor.compute_state_tokens(next_state),
-            "needs_more_research": state.needs_more_research,
+            "needs_more_research": needs_more,
         }
+
+    def memory_commit_node(state: HarnessState) -> dict[str, Any]:
+        """Write newly verified claims to Temporal Semantic Memory (the only long-term writer)."""
+        report = committer.commit(state.pending_commit_claims)
+        return {
+            "committed_memory_ids": list(state.committed_memory_ids) + report.committed_ids,
+            "pending_commit_claims": [],
+        }
+
+    def learn_node(state: HarnessState) -> dict[str, Any]:
+        """Log the episode and distil a ProceduralRule from successful sessions."""
+        distiller.distill(state, new_verified=len(state.committed_memory_ids))
+        return {"current_token_estimate": state.current_token_estimate}
 
     @observe(
         name="report-synthesizer",
@@ -132,16 +187,19 @@ def build_harness_graph(
             {c.source_chunk_id for c in state.verified_claims}
             | {cid for snap in state.snapshots for cid in snap.preserved_citations}
         )
+        # Only gate-approved evidence may shape the report (summaries are not entailment-checked).
+        grounded_cards = grounded_evidence_cards(state.evidence_cards, state.verified_claims)
         should_call_llm = use_llm if use_llm is not None else has_valid_gemini_key()
         report = ""
 
-        if should_call_llm and (state.evidence_cards or state.verified_claims or state.snapshots):
+        if should_call_llm and (grounded_cards or state.verified_claims or state.snapshots):
             cards_digest = "\n".join(
-                f"- [{c.sub_query_id}] {c.sub_query}: {c.summary}" for c in state.evidence_cards
+                f"- [{c.sub_query_id}] {c.sub_query}: {c.summary}" for c in grounded_cards
             )
             snaps_digest = "\n".join(s.condensed_reasoning for s in state.snapshots)
             claims_digest = "\n".join(
-                f"- {c.entity}.{c.attribute}: {c.value} [{c.source_chunk_id}]"
+                f"- {c.entity}.{c.attribute}: {c.value}"
+                f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
                 for c in state.verified_claims[:20]
             )
             prompt = (
@@ -178,11 +236,18 @@ def build_harness_graph(
 
         if not report:
             card_lines = [
-                f"- **{c.sub_query_id} ({c.sub_query}):** {c.summary}"
-                for c in state.evidence_cards
+                f"- **{c.sub_query_id} ({c.sub_query}):** {c.summary}" for c in grounded_cards
+            ]
+            claim_lines = [
+                f"- {c.entity}.{c.attribute}: {c.value}"
+                f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
+                for c in state.verified_claims[:20]
             ]
             snap_lines = [f"- {s.condensed_reasoning}" for s in state.snapshots]
-            findings_section = "\n".join(snap_lines + card_lines) or "No evidence cards collected."
+            findings_section = (
+                "\n".join(snap_lines + card_lines + claim_lines)
+                or "No verified evidence was found for this query."
+            )
             report = (
                 f"### Deep Research Synthesis\n\n"
                 f"**Query:** {state.user_query}\n\n"
@@ -210,17 +275,19 @@ def build_harness_graph(
 
     def route_after_verification(
         state: HarnessState,
-    ) -> Literal["context_controller", "synthesizer"]:
+    ) -> Literal["context_controller", "memory_commit"]:
         if state.needs_more_research and state.iteration_count < settings.max_research_iterations:
             return "context_controller"
-        return "synthesizer"
+        return "memory_commit"
 
     workflow = StateGraph(HarnessState)
     workflow.add_node("context_controller", context_controller_node)
     workflow.add_node("planner", planner_node)
     workflow.add_node("subagent_worker", subagent_worker_node)
     workflow.add_node("verification_gate", verification_gate_node)
+    workflow.add_node("memory_commit", memory_commit_node)
     workflow.add_node("synthesizer", synthesizer_node)
+    workflow.add_node("learn", learn_node)
 
     workflow.add_edge(START, "context_controller")
     workflow.add_edge("context_controller", "planner")
@@ -235,10 +302,12 @@ def build_harness_graph(
         route_after_verification,
         {
             "context_controller": "context_controller",
-            "synthesizer": "synthesizer",
+            "memory_commit": "memory_commit",
         },
     )
-    workflow.add_edge("synthesizer", END)
+    workflow.add_edge("memory_commit", "synthesizer")
+    workflow.add_edge("synthesizer", "learn")
+    workflow.add_edge("learn", END)
     return workflow
 
 

@@ -51,7 +51,7 @@ class PlanDecompositionSchema(BaseModel):
     )
     sub_queries: list[PlannedSubQueryItem] = Field(
         ...,
-        description="2 to 4 independent sub-queries covering missing aspects of the user query",
+        description="1 to 4 independent sub-queries covering missing or ungrounded aspects of the user query",
     )
 
 
@@ -81,6 +81,12 @@ _STOPWORDS = {
 }
 
 
+_HISTORICAL_RE = re.compile(
+    r"\b(compare|comparison|versus|vs\.?|trend|change[sd]?|history|historical|evolution|evolve[sd]?|over time)\b",
+    re.IGNORECASE,
+)
+
+
 class QueryPlanner:
     """Decomposes a user research query into 2-4 targeted sub-queries informed by 3-Tier Memory."""
 
@@ -103,11 +109,22 @@ class QueryPlanner:
                 entities.append(tok)
         return entities[:5]
 
+    @staticmethod
+    def is_historical_query(query: str) -> bool:
+        """True when the question compares time periods, so SUPERSEDED history is relevant."""
+        years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
+        return len(years) >= 2 or bool(_HISTORICAL_RE.search(query))
+
     def lookup_temporal_memory(self, query: str) -> list[dict]:
-        """Check Temporal Semantic Memory for existing ACTIVE facts relevant to the user query."""
+        """Check Temporal Semantic Memory for facts relevant to the user query.
+
+        Comparison/trend questions also receive SUPERSEDED facts, otherwise the older side of the
+        comparison would be invisible to the Planner.
+        """
+        active_only = not self.is_historical_query(query)
         found_by_id: dict[str, dict] = {}
         try:
-            for hit in search_temporal_memory(query=query, top_k=5, active_only=True):
+            for hit in search_temporal_memory(query=query, top_k=5, active_only=active_only):
                 if float(hit.get("score", 0.0)) >= 0.25:
                     found_by_id[str(hit["memory_id"])] = hit
         except (sqlite3.Error, RuntimeError, ValueError, OSError) as exc:
@@ -115,7 +132,7 @@ class QueryPlanner:
 
         for ent in self._extract_candidate_entities(query):
             try:
-                for rec in query_temporal_memory(entity=ent, active_only=True):
+                for rec in query_temporal_memory(entity=ent, active_only=active_only):
                     found_by_id[str(rec["memory_id"])] = rec
             except (sqlite3.Error, RuntimeError, ValueError, OSError) as exc:
                 logger.debug("Entity memory lookup skipped for %s: %s", ent, exc)
@@ -174,6 +191,19 @@ class QueryPlanner:
             )
         return tasks
 
+    def _refine_failed_queries(self, feedback: list[str], iteration: int) -> list[SubQueryTask]:
+        """Re-plan only the sub-queries the Verification Gate could not ground (offline path)."""
+        prefix = f"sq_iter{iteration}_"
+        return [
+            SubQueryTask(
+                sub_query_id=f"{prefix}{idx}",
+                query_text=f"{text} exact figures, dates, and named entities",
+                target_entities=self._extract_candidate_entities(text),
+                completed=False,
+            )
+            for idx, text in enumerate(feedback[: self.max_sub_queries], start=1)
+        ]
+
     @observe(
         name="planner-llm-decomposition",
         as_type="generation",
@@ -188,43 +218,68 @@ class QueryPlanner:
     ) -> tuple[list[SubQueryTask], str]:
         """Decompose user query into 2-4 SubQueryTask items via Gemini Structured Output."""
         settings = get_settings()
-        memory_block = (
-            "\n".join(
+        if known_facts:
+            memory_block = "\n".join(
                 f"- {f['entity']}.{f['attribute']} = {f['value']} "
-                f"(valid_from={f['valid_from']}, chunk={f['source_chunk_id']})"
+                f"(valid_from={f['valid_from']}, valid_to={f.get('valid_to')}, "
+                f"status={f.get('status')}, chunk={f['source_chunk_id']})"
                 for f in known_facts
             )
-            if known_facts
-            else "None"
-        )
+        elif state.verified_claims:
+            memory_block = "\n".join(
+                f"- {c.entity}.{c.attribute} = {c.value} "
+                f"(valid_from={c.valid_from}, chunk={c.source_chunk_id})"
+                for c in state.verified_claims
+            )
+        else:
+            memory_block = "None"
         rules_block = "\n".join(f"- {r}" for r in state.procedural_rules) or "None"
         snapshots_block = (
             "\n".join(s.condensed_reasoning for s in state.snapshots) or "None"
         )
 
+        feedback_block = (
+            "\n".join(f"- {line}" for line in state.verification_feedback)
+            if state.verification_feedback
+            else "None"
+        )
+        if state.verification_feedback:
+            task_instruction = (
+                "RE-PLAN ONLY the sub-queries listed above: return exactly "
+                f"{len(state.verification_feedback)} reformulated sub-queries, one per listed item."
+            )
+        else:
+            task_instruction = (
+                f"Decompose the remaining research needs into 2 to {self.max_sub_queries} "
+                "independent, specific sub-queries suitable for hybrid dense+BM25 search."
+            )
         prompt = (
             f"User Research Query: {state.user_query}\n\n"
-            f"Already Verified Facts in Temporal Semantic Memory (DO NOT re-query these exact facts):\n"
+            f"Verified Facts in Temporal Semantic Memory (DO NOT re-query these exact facts):\n"
             f"{memory_block}\n\n"
             f"Procedural Memory Search Strategies:\n{rules_block}\n\n"
             f"Prior Compacted Context Snapshots:\n{snapshots_block}\n\n"
-            f"Decompose the remaining research needs into 2 to {self.max_sub_queries} independent, "
-            f"specific sub-queries suitable for hybrid dense+BM25 search."
+            f"Sub-queries that produced NO verified evidence (reformulate with different, "
+            f"more specific wording):\n{feedback_block}\n\n"
+            f"{task_instruction}"
         )
         result = generate_structured(
             prompt,
             PlanDecompositionSchema,
             system_instruction=(
                 "You are the Query Planner of a Deep Research Agent Harness. "
-                "Break complex multi-hop questions into 2 to 4 focused sub-queries, "
-                "skipping facts already present in Temporal Semantic Memory."
+                "Decompose complex multi-hop questions into focused sub-queries (or reformulate "
+                "failed sub-queries on retry rounds), skipping facts already verified in memory."
             ),
             settings=settings,
         )
         parsed: PlanDecompositionSchema = result.value
 
         prefix = f"sq_iter{next_iter}_" if next_iter > 1 else "sq_"
-        items = parsed.sub_queries[: self.max_sub_queries]
+        limit = (
+            len(state.verification_feedback) if state.verification_feedback else self.max_sub_queries
+        )
+        items = parsed.sub_queries[:limit]
         tasks = [
             SubQueryTask(
                 sub_query_id=f"{prefix}{idx}",
@@ -270,7 +325,11 @@ class QueryPlanner:
             )
             return {"iteration_count": next_iter}
 
-        known_facts = self.lookup_temporal_memory(state.user_query)
+        # Memory is consulted once, at the start of the session. Re-querying on every self-correction
+        # round would only repeat the same facts and bloat the scratchpad.
+        known_facts = (
+            self.lookup_temporal_memory(state.user_query) if state.iteration_count == 0 else []
+        )
         memory_claims = [
             EvidenceClaim(
                 entity=str(f["entity"]),
@@ -292,6 +351,12 @@ class QueryPlanner:
                 logger.warning("LLM planner failed (%s); using heuristic decomposition.", exc)
                 tasks = []
 
+        if not tasks and state.verification_feedback:
+            tasks = self._refine_failed_queries(state.verification_feedback, next_iter)
+            planner_note = (
+                f"Self-correction round {next_iter}: re-planned {len(tasks)} sub-queries that "
+                "produced no verified evidence."
+            )
         if not tasks:
             tasks = self._heuristic_decompose(state.user_query, known_facts, next_iter)
             planner_note = (
@@ -307,7 +372,9 @@ class QueryPlanner:
         scratchpad_parts = [p for p in [state.scratchpad, planner_note] if p]
         if known_facts:
             mem_summary = "; ".join(
-                f"{f['entity']}.{f['attribute']}={f['value']} [{f['source_chunk_id']}]"
+                f"{f['entity']}.{f['attribute']}={f['value']} "
+                f"[{f['source_chunk_id']}, {f.get('status', 'ACTIVE')} from {f['valid_from']}"
+                f"{' to ' + str(f['valid_to']) if f.get('valid_to') else ''}]"
                 for f in known_facts
             )
             scratchpad_parts.append(f"Memory Hits: {mem_summary}")
@@ -338,4 +405,5 @@ class QueryPlanner:
             "verified_claims": merged_verified,
             "scratchpad": updated_scratchpad,
             "iteration_count": next_iter,
+            "verification_feedback": [],
         }

@@ -75,7 +75,8 @@ class IsolatedSubAgentWorker:
                     "You are an Isolated Research Sub-agent. Read the raw retrieved chunks and "
                     "extract a concise synthesis (150-300 words) with inline [chunk_id] citations "
                     "plus atomic EvidenceClaim items. Every claim MUST use an exact chunk_id "
-                    "from the provided chunks and preserve valid_from dates when stated."
+                    "from the provided chunks, match canonical Target Entities when applicable, "
+                    "use snake_case attribute names, and format valid_from as YYYY-MM-DD."
                 ),
             },
             {

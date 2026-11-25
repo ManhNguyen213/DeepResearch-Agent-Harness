@@ -53,3 +53,74 @@ def get_procedural_rules(query: str = "", limit: int = 5) -> list[dict[str, Any]
     from src.mcp_servers import memory_server
 
     return memory_server.get_procedural_rules(query=query, limit=limit)
+
+
+def get_chunk_by_id(chunk_id: str) -> dict[str, Any] | None:
+    """Fetch the original chunk for citation verification (MCP tool ``get_chunk_by_id``)."""
+    from src.mcp_servers import rag_server
+
+    return rag_server.get_chunk_by_id(chunk_id=chunk_id)
+
+
+def commit_temporal_memory(
+    entity: str,
+    attribute: str,
+    value: str,
+    valid_from: str,
+    source_chunk_id: str,
+    confidence_score: float = 0.90,
+) -> dict[str, Any]:
+    """Commit a verified fact with temporal conflict resolution (MCP tool ``commit_temporal_memory``)."""
+    from src.mcp_servers import memory_server
+
+    return memory_server.commit_temporal_memory(
+        entity=entity,
+        attribute=attribute,
+        value=value,
+        valid_from=valid_from,
+        source_chunk_id=source_chunk_id,
+        confidence_score=confidence_score,
+    )
+
+
+def record_episode(
+    session_id: str,
+    user_query: str,
+    decomposed_sub_queries: list[str] | None = None,
+    verified_chunk_ids: list[str] | None = None,
+    total_tokens_used: int = 0,
+    success: bool = True,
+    lessons_learned: str = "",
+) -> dict[str, Any]:
+    """Persist an episodic log (MCP tool ``record_episode``)."""
+    from src.mcp_servers import memory_server
+
+    return memory_server.record_episode(
+        session_id=session_id,
+        user_query=user_query,
+        decomposed_sub_queries=decomposed_sub_queries,
+        verified_chunk_ids=verified_chunk_ids,
+        total_tokens_used=total_tokens_used,
+        success=success,
+        lessons_learned=lessons_learned,
+    )
+
+
+def save_procedural_rule(
+    domain_pattern: str, strategy_instruction: str, effectiveness_score: float = 0.8
+) -> dict[str, Any]:
+    """Create or update a distilled procedural rule (MCP tool ``save_procedural_rule``)."""
+    from src.mcp_servers import memory_server
+
+    return memory_server.save_procedural_rule(
+        domain_pattern=domain_pattern,
+        strategy_instruction=strategy_instruction,
+        effectiveness_score=effectiveness_score,
+    )
+
+
+def mark_procedural_rule_used(rule_id: str) -> dict[str, Any]:
+    """Increase a rule's usage counter when it is loaded into a session (MCP tool ``mark_rule_used``)."""
+    from src.mcp_servers import memory_server
+
+    return memory_server.mark_rule_used(rule_id=rule_id)

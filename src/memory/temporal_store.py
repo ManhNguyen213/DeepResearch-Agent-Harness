@@ -1,5 +1,6 @@
 """Tier 2: Temporal Semantic Memory with Non-Destructive Conflict Resolution (SQLite + Qdrant)."""
 
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -29,6 +30,7 @@ class TemporalSemanticStore:
         db_path: Path | str = ":memory:",
         qdrant_client: QdrantClient | None = None,
         embedder: Embedder | None = None,
+        attribute_similarity_threshold: float = 0.80,
     ) -> None:
         """Initialise the SQLite relational side and, optionally, the Qdrant vector side.
 
@@ -42,6 +44,7 @@ class TemporalSemanticStore:
             embedder: Embedder used to vectorise facts. Required when ``qdrant_client`` is set.
         """
         self.db_path = str(db_path)
+        self.attribute_similarity_threshold = attribute_similarity_threshold
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -180,13 +183,52 @@ class TemporalSemanticStore:
                 """
             )
 
+    def _similar_attribute_records(self, new_fact: TemporalFactRecord) -> list[TemporalFactRecord]:
+        """ACTIVE facts of the same entity whose *attribute name* means the same as the new one.
+
+        Exact ``(entity, attribute)`` matching misses paraphrased names an LLM may emit across
+        sessions (``AI_Capex`` vs ``AI_Infrastructure_Capex``). Attribute names are embedded and
+        compared by cosine similarity against a deliberately high threshold: wrongly merging two
+        different attributes would supersede a still-valid fact, which is worse than keeping a
+        duplicate. Only the attribute name is compared, never the value.
+        """
+        if self._embedder is None:
+            return []
+        others = [
+            r
+            for r in self.get_facts(entity=new_fact.entity, active_only=True)
+            if r.attribute != new_fact.attribute
+        ]
+        if not others:
+            return []
+        names = sorted({r.attribute for r in others})
+        vectors = self._embedder.embed([self._attribute_text(new_fact.attribute)] + [
+            self._attribute_text(n) for n in names
+        ])
+        target = vectors[0]
+        target_digits = set(re.findall(r"\d+", new_fact.attribute))
+        similar = {
+            name
+            for name, vec in zip(names, vectors[1:], strict=True)
+            # Period-specific names (AI_Capex_2024 vs AI_Capex_2025) are embedding-wise almost
+            # identical but denote independent facts, so differing numbers veto the match.
+            if set(re.findall(r"\d+", name)) == target_digits
+            and sum(a * b for a, b in zip(target, vec, strict=True))
+            >= self.attribute_similarity_threshold
+        }
+        return [r for r in others if r.attribute in similar]
+
+    @staticmethod
+    def _attribute_text(attribute: str) -> str:
+        return attribute.replace("_", " ").lower()
+
     def commit_fact(self, new_fact: TemporalFactRecord) -> TemporalFactRecord:
         """Insert a verified fact while resolving temporal conflicts against existing ACTIVE facts."""
         active_records = self.get_facts(
             entity=new_fact.entity,
             attribute=new_fact.attribute,
             active_only=True,
-        )
+        ) + self._similar_attribute_records(new_fact)
 
         superseded_ids: list[str] = []
         with self._conn:
@@ -247,7 +289,7 @@ class TemporalSemanticStore:
         active_only: bool = True,
     ) -> list[TemporalFactRecord]:
         """Query temporal facts for an entity, optionally filtering by attribute and ACTIVE status."""
-        query = "SELECT * FROM temporal_facts WHERE entity = ?"
+        query = "SELECT * FROM temporal_facts WHERE LOWER(entity) = LOWER(?)"
         params: list[str] = [entity]
 
         if attribute is not None:

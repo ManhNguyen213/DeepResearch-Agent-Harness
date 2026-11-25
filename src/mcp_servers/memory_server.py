@@ -11,6 +11,7 @@ Design Rationale:
     Gate (Phase 3) has approved a claim; the server itself enforces schema validity.
 """
 
+import hashlib
 import threading
 
 from mcp.server.fastmcp import FastMCP
@@ -20,7 +21,7 @@ from src.config import get_settings
 from src.memory.embeddings import get_shared_embedder
 from src.memory.episodic_store import EpisodicProceduralStore
 from src.memory.temporal_store import TemporalSemanticStore
-from src.schemas.memory import EpisodicLogRecord, TemporalFactRecord
+from src.schemas.memory import EpisodicLogRecord, ProceduralRule, TemporalFactRecord
 
 mcp = FastMCP("DeepResearch-CognitiveMemory-Server")
 _store: TemporalSemanticStore | None = None
@@ -119,6 +120,41 @@ def get_procedural_rules(query: str = "", limit: int = 5) -> list[dict]:
     """
     rules = get_episodic_store().search_procedural_rules(query=query, limit=limit)
     return [r.model_dump() for r in rules]
+
+
+@mcp.tool()
+def save_procedural_rule(
+    domain_pattern: str,
+    strategy_instruction: str,
+    effectiveness_score: float = 0.8,
+) -> dict:
+    """Create or update a distilled Procedural Memory rule.
+
+    The ``rule_id`` is derived deterministically from ``domain_pattern``, so distilling the same
+    topic again updates the existing rule (keeping its usage counter) instead of duplicating it.
+    """
+    store = get_episodic_store()
+    rule_id = "rule_" + hashlib.sha1(domain_pattern.strip().lower().encode()).hexdigest()[:8]
+    usage = next(
+        (r.usage_count for r in store.list_procedural_rules(limit=10_000) if r.rule_id == rule_id),
+        0,
+    )
+    rule = ProceduralRule(
+        rule_id=rule_id,
+        domain_pattern=domain_pattern.strip().lower(),
+        strategy_instruction=strategy_instruction,
+        usage_count=usage,
+        effectiveness_score=effectiveness_score,
+    )
+    store.save_procedural_rule(rule)
+    return rule.model_dump()
+
+
+@mcp.tool()
+def mark_rule_used(rule_id: str) -> dict:
+    """Increment the usage counter of a Procedural Memory rule (called when it is loaded)."""
+    get_episodic_store().increment_rule_usage(rule_id)
+    return {"rule_id": rule_id, "marked": True}
 
 
 @mcp.tool()

@@ -12,7 +12,10 @@
    - **Context & Budget Controller (`compactor.py`):** Tracks token usage, injects `Procedural Memory` rules at session start, and performs **Auto-Compaction** into a `StateSnapshot` when Working Memory reaches 70% of the token budget while deterministically preserving 100% of `preserved_citations`.
    - **Planner (`planner.py`):** Pre-checks `TemporalSemanticStore` for existing facts and decomposes complex multi-hop research questions into 2–4 structured `SubQueryTask` nodes.
    - **Isolated Sub-agent Workers (`subagent.py`):** Executes **Context Forking** in parallel (`Send` API) with isolated message buffers to read raw retrieved chunks and returns only compact `StructuredEvidenceCard` objects (~300–500 tokens). Marks offline/fallback cards as `degraded=True` (`confidence_score=0.40`) so unverified heuristic claims never poison Long-Term Memory.
-   - **Verification & Critic Gate (`verifier.py`):** Deterministic `source_chunk_id` check + semantic entailment verification (`confidence_score >= 0.80`) to prevent **Memory Poisoning**.
+   - **Verification & Critic Gate (`verifier.py`):** Tier 1 deterministic check (`source_chunk_id` was retrieved this session *and* exists via `get_chunk_by_id`) + Tier 2 LLM groundedness judge that re-scores each claim against the original chunk text (`>= 0.80`). Fails closed; degraded cards are never verified.
+   - **Self-Correction Loop (`graph.py`, `planner.py`):** Sub-queries with no verified evidence are re-planned for another round, bounded by `MAX_RESEARCH_ITERATIONS`.
+   - **Memory Committer (`committer.py`):** Only gate-approved claims are written to Temporal Semantic Memory, superseding older facts non-destructively.
+   - **Session Distiller (`distiller.py`):** Logs each episode and distils a `ProceduralRule` from successful sessions for future runs.
    - **MCP Tool Gateway & Gemini LLM Gateway (`tools.py`, `llm.py`):** Routes Harness tool calls through standardized MCP interfaces and wraps the Gemini Interactions API (`gemini-3.8-flash` with automatic failover and `LLM_ENABLED` hermetic test control).
    - **Orchestrator (`graph.py`):** Explicit cyclic control flow built on **LangGraph (`StateGraph`)**.
 3. **Layer 3 – MCP Tools & 3-Tier Cognitive Memory Engine (`src/memory/` & `src/mcp_servers/`):**

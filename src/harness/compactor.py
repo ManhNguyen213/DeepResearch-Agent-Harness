@@ -5,9 +5,9 @@ import sqlite3
 
 from src.config import get_settings
 from src.harness.llm import generate_text, has_valid_gemini_key
-from src.harness.tools import get_procedural_rules
+from src.harness.tools import get_procedural_rules, mark_procedural_rule_used
 from src.observability.tracing import observe, record_generation_metrics, update_span_io
-from src.schemas.state import HarnessState, StateSnapshot
+from src.schemas.state import HarnessState, StateSnapshot, grounded_evidence_cards
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,9 @@ class ContextBudgetController:
             return state.procedural_rules
         try:
             rule_dicts = get_procedural_rules(query=state.user_query, limit=limit)
+            for r in rule_dicts:
+                if r.get("rule_id"):
+                    mark_procedural_rule_used(str(r["rule_id"]))
             return [
                 f"[{r['domain_pattern']}] {r['strategy_instruction']}"
                 for r in rule_dicts
@@ -102,7 +105,7 @@ class ContextBudgetController:
         cards_text = "\n".join(
             f"- [{c.sub_query_id}] ({c.sub_query}): {c.summary} "
             f"[Citations: {', '.join(c.retrieved_chunk_ids)}]"
-            for c in state.evidence_cards
+            for c in grounded_evidence_cards(state.evidence_cards, state.verified_claims)
         )
         prompt = (
             f"Research Query: {state.user_query}\n"
@@ -168,16 +171,17 @@ class ContextBudgetController:
             )
             return state.model_copy(update={"current_token_estimate": tokens_before})
 
-        # Deterministic 100% citation preservation across verified claims, prior snapshots, and cards
+        # Deterministic 100% citation preservation across verified claims, prior snapshots, and grounded cards
+        grounded_cards = grounded_evidence_cards(state.evidence_cards, state.verified_claims)
         preserved_citations = sorted(
             {claim.source_chunk_id for claim in state.verified_claims}
             | {cid for snap in state.snapshots for cid in snap.preserved_citations}
-            | {cid for card in state.evidence_cards for cid in card.retrieved_chunk_ids}
+            | {cid for card in grounded_cards for cid in card.retrieved_chunk_ids}
         )
 
         bullet_summaries = [
             f"[{card.sub_query_id}] {card.summary[:200]} (Citations: {', '.join(card.retrieved_chunk_ids)})"
-            for card in state.evidence_cards
+            for card in grounded_cards
         ]
         if not bullet_summaries and state.scratchpad:
             bullet_summaries = [state.scratchpad[:240]]

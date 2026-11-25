@@ -19,7 +19,7 @@ from src.harness.subagent import (
     IsolatedSubAgentWorker,
     _SubAgentLLMExtraction,
 )
-from src.harness.verifier import VerificationGate
+from src.harness.verifier import ClaimJudgement, JudgementBatch, VerificationGate
 from src.schemas.evidence import EvidenceClaim, RetrievedChunk, StructuredEvidenceCard
 from src.schemas.state import HarnessState, SubQueryTask
 
@@ -206,6 +206,21 @@ def test_graph_end_to_end_with_fake_llm_rejects_fabricated_citations(
         "src.harness.graph.generate_text",
         lambda *a, **k: LLMResult("FINAL REPORT [c1]", 50, 20, MODEL),
     )
+    # Verification gate: the chunk exists in the corpus and the judge confirms the real claim.
+    monkeypatch.setattr(
+        "src.harness.tools.get_chunk_by_id",
+        lambda chunk_id: (
+            {"chunk_id": "c1", "content": "Evidence paragraph 1", "published_date": "2025-01-01"}
+            if chunk_id == "c1"
+            else None
+        ),
+    )
+    judged = JudgementBatch(judgements=[ClaimJudgement(claim_index=0, entailment_score=0.97)])
+    monkeypatch.setattr(
+        "src.harness.verifier.generate_structured", lambda *a, **k: LLMResult(judged, 5, 5, MODEL)
+    )
+    # Rule distillation falls back to the heuristic rule when the LLM is unavailable.
+    monkeypatch.setattr("src.harness.distiller.generate_structured", _raise_gateway_error)
 
     graph = build_harness_graph(use_llm=True).compile()
     result = graph.invoke(HarnessState(user_query="Compare A and B"))
@@ -263,7 +278,10 @@ def test_subagents_run_in_parallel(isolated_env: Path, monkeypatch: pytest.Monke
     def slow_execute(self: IsolatedSubAgentWorker, task: SubQueryTask, raw_chunks: Any = None):
         time.sleep(0.5)
         return StructuredEvidenceCard(
-            sub_query_id=task.sub_query_id, sub_query=task.query_text, summary="x"
+            sub_query_id=task.sub_query_id,
+            sub_query=task.query_text,
+            summary="x",
+            degraded=True,  # "LLM unavailable" cards never trigger a self-correction retry
         )
 
     monkeypatch.setattr(IsolatedSubAgentWorker, "execute_isolated", slow_execute)
