@@ -118,13 +118,16 @@ class HybridRetriever:
     def _content_hash(self, chunk_id: str) -> str:
         return hashlib.sha1(self._chunks[chunk_id].content.encode("utf-8")).hexdigest()
 
-    def _index_is_current(self) -> bool:
-        """True if the persisted collection matches the corpus exactly (ids, content, vector size)."""
+    def _sync_existing_collection(self) -> list[str] | None:
+        """Diff persisted collection against ``self._ids``; return only chunk_ids needing embedding.
+
+        Returns ``None`` if vector dimension changed (requiring a full collection rebuild), or a
+        list of ``chunk_id``s to (re-)embed after pruning stale points in place.
+        """
         info = self._qdrant.get_collection(self.COLLECTION)
         if getattr(info.config.params.vectors, "size", None) != self._embedder.dim:
-            return False
-        if (info.points_count or 0) != len(self._ids):
-            return False
+            return None
+
         stored: dict[str, str | None] = {}
         offset = None
         while True:
@@ -134,18 +137,16 @@ class HybridRetriever:
             for p in points:
                 payload = p.payload or {}
                 cid = str(payload.get("chunk_id", ""))
-                stored[cid] = payload.get("content_hash")
+                if cid:
+                    stored[cid] = payload.get("content_hash")
             if offset is None:
                 break
 
         expected = {i: self._content_hash(i) for i in self._ids}
-        if set(stored) != set(expected):
-            return False
 
         # Backfill content_hash for legacy collections that have matching chunk_ids but no hash yet
-        missing_hashes = [cid for cid, h in stored.items() if h is None]
-        if missing_hashes:
-            for cid in missing_hashes:
+        for cid, h in list(stored.items()):
+            if h is None and cid in expected:
                 self._qdrant.set_payload(
                     collection_name=self.COLLECTION,
                     payload={"content_hash": expected[cid]},
@@ -153,21 +154,39 @@ class HybridRetriever:
                 )
                 stored[cid] = expected[cid]
 
-        return stored == expected
+        stale_ids = [cid for cid in stored if cid not in expected]
+        if stale_ids:
+            self._qdrant.delete(
+                collection_name=self.COLLECTION,
+                points_selector=qm.PointIdsList(
+                    points=[self._point_id(cid) for cid in stale_ids]
+                ),
+            )
+
+        return [cid for cid in self._ids if stored.get(cid) != expected[cid]]
 
     def _index_dense(self) -> None:
-        """(Re)build the dense index unless a persisted collection already matches the corpus."""
+        """Incrementally sync the dense Qdrant index so only new or modified chunks are embedded."""
+        to_embed: list[str] | None = None
         if self._qdrant.collection_exists(self.COLLECTION):
-            if self._index_is_current():
+            to_embed = self._sync_existing_collection()
+            if to_embed == []:
                 return
-            self._qdrant.delete_collection(self.COLLECTION)
-        self._qdrant.create_collection(
-            collection_name=self.COLLECTION,
-            vectors_config=qm.VectorParams(size=self._embedder.dim, distance=qm.Distance.COSINE),
-        )
+            if to_embed is None:
+                self._qdrant.delete_collection(self.COLLECTION)
+
+        if to_embed is None:
+            self._qdrant.create_collection(
+                collection_name=self.COLLECTION,
+                vectors_config=qm.VectorParams(
+                    size=self._embedder.dim, distance=qm.Distance.COSINE
+                ),
+            )
+            to_embed = list(self._ids)
+
         batch = 64
-        for start in range(0, len(self._ids), batch):
-            ids = self._ids[start : start + batch]
+        for start in range(0, len(to_embed), batch):
+            ids = to_embed[start : start + batch]
             vectors = self._embedder.embed([self._chunks[i].content for i in ids])
             self._qdrant.upsert(
                 collection_name=self.COLLECTION,

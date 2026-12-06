@@ -1,0 +1,642 @@
+[
+  {
+    "chain_id": "chain_01",
+    "topic": "3M.cash_and_cash_equivalents",
+    "entity": "3M",
+    "attribute": "cash_and_cash_equivalents",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_01_s1",
+        "role": "baseline_10k",
+        "query": "According to 3M's FY2018 (December 31, 2018 Form 10-K), what was 3M's reported cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "2,853",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_3m_2018_10k_p057"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_01_s2",
+        "role": "implicit_current_update",
+        "query": "Based on 3M's most recent Q2 2023 Form 10-Q Consolidated Balance Sheet, what is 3M's latest reported cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "4,258",
+        "expected_superseded_values": [
+          "2,853"
+        ],
+        "gold_chunk_ids": [
+          "doc_3m_2023q2_10q_p004"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_01_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare 3M's initial Session-1 baseline cash and cash equivalents (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "4,258",
+        "expected_superseded_values": [
+          "2,853"
+        ],
+        "gold_chunk_ids": [
+          "doc_3m_2018_10k_p057",
+          "doc_3m_2022_10k_p049",
+          "doc_3m_2023q2_10q_p004"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_02",
+    "topic": "Walmart.total_revenues",
+    "entity": "Walmart",
+    "attribute": "total_revenues",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_02_s1",
+        "role": "baseline_10k",
+        "query": "According to Walmart's FY2018 (Form 10-K ended January 31, 2018), what was Walmart's reported total revenues (in USD millions)?",
+        "expected_active_value": "500,343",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_walmart_2018_10k_p056"
+        ],
+        "target_entity": "Walmart",
+        "target_attribute": "total_revenues"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_02_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Walmart's most recent Form 10-K Consolidated Statements of Income in the corpus, what is Walmart's latest reported total revenues (in USD millions)?",
+        "expected_active_value": "523,964",
+        "expected_superseded_values": [
+          "500,343"
+        ],
+        "gold_chunk_ids": [
+          "doc_walmart_2020_10k_p050"
+        ],
+        "target_entity": "Walmart",
+        "target_attribute": "total_revenues"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_02_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Walmart's initial Session-1 baseline total revenues (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "523,964",
+        "expected_superseded_values": [
+          "500,343"
+        ],
+        "gold_chunk_ids": [
+          "doc_walmart_2018_10k_p056",
+          "doc_walmart_2019_10k_p047",
+          "doc_walmart_2020_10k_p050"
+        ],
+        "target_entity": "Walmart",
+        "target_attribute": "total_revenues"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_03",
+    "topic": "PepsiCo.net_income",
+    "entity": "PepsiCo",
+    "attribute": "net_income",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_03_s1",
+        "role": "baseline_10k",
+        "query": "According to PepsiCo's FY2021 (Form 10-K ended December 25, 2021), what was PepsiCo's reported consolidated GAAP net income before noncontrolling interests (in USD millions)?",
+        "expected_active_value": "7,679",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_pepsico_2021_10k_p061"
+        ],
+        "target_entity": "PepsiCo",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_03_s2",
+        "role": "implicit_current_update",
+        "query": "Based on PepsiCo's most recent FY2022 Form 10-K Consolidated Statement of Income, what is PepsiCo's latest reported consolidated GAAP net income before noncontrolling interests (in USD millions)?",
+        "expected_active_value": "8,978",
+        "expected_superseded_values": [
+          "7,679"
+        ],
+        "gold_chunk_ids": [
+          "doc_pepsico_2022_10k_p061"
+        ],
+        "target_entity": "PepsiCo",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_03_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare PepsiCo's initial Session-1 baseline consolidated GAAP net income before noncontrolling interests (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "8,978",
+        "expected_superseded_values": [
+          "7,679"
+        ],
+        "gold_chunk_ids": [
+          "doc_pepsico_2021_10k_p061",
+          "doc_pepsico_2022_10k_p063",
+          "doc_pepsico_2022_10k_p061"
+        ],
+        "target_entity": "PepsiCo",
+        "target_attribute": "net_income"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_04",
+    "topic": "Lockheed_Martin.total_net_sales",
+    "entity": "Lockheed_Martin",
+    "attribute": "total_net_sales",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_04_s1",
+        "role": "baseline_10k",
+        "query": "According to Lockheed Martin's FY2020 (Form 10-K ended December 31, 2020), what was Lockheed Martin's reported total net sales (in USD millions)?",
+        "expected_active_value": "65,398",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_lockheedmartin_2020_10k_p066"
+        ],
+        "target_entity": "Lockheed_Martin",
+        "target_attribute": "total_net_sales"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_04_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Lockheed Martin's most recent Form 10-K Consolidated Statements of Earnings, what is Lockheed Martin's latest reported total net sales (in USD millions)?",
+        "expected_active_value": "65,984",
+        "expected_superseded_values": [
+          "65,398"
+        ],
+        "gold_chunk_ids": [
+          "doc_lockheedmartin_2022_10k_p062"
+        ],
+        "target_entity": "Lockheed_Martin",
+        "target_attribute": "total_net_sales"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_04_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Lockheed Martin's initial Session-1 baseline total net sales (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "65,984",
+        "expected_superseded_values": [
+          "65,398"
+        ],
+        "gold_chunk_ids": [
+          "doc_lockheedmartin_2020_10k_p066",
+          "doc_lockheedmartin_2021_10k_p067",
+          "doc_lockheedmartin_2022_10k_p062"
+        ],
+        "target_entity": "Lockheed_Martin",
+        "target_attribute": "total_net_sales"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_05",
+    "topic": "Corning.cash_and_cash_equivalents",
+    "entity": "Corning",
+    "attribute": "cash_and_cash_equivalents",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_05_s1",
+        "role": "baseline_10k",
+        "query": "According to Corning's FY2020 (December 31, 2020 Consolidated Balance Sheet), what was Corning's reported cash and cash equivalents at year-end (in USD millions)?",
+        "expected_active_value": "2,672",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_corning_2020_10k_p071"
+        ],
+        "target_entity": "Corning",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_05_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Corning's most recent Form 10-K Consolidated Balance Sheet, what is Corning's latest reported cash and cash equivalents at year-end (in USD millions)?",
+        "expected_active_value": "1,671",
+        "expected_superseded_values": [
+          "2,672"
+        ],
+        "gold_chunk_ids": [
+          "doc_corning_2022_10k_p059"
+        ],
+        "target_entity": "Corning",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_05_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Corning's initial Session-1 baseline cash and cash equivalents at year-end (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "1,671",
+        "expected_superseded_values": [
+          "2,672"
+        ],
+        "gold_chunk_ids": [
+          "doc_corning_2020_10k_p071",
+          "doc_corning_2021_10k_p064",
+          "doc_corning_2022_10k_p059"
+        ],
+        "target_entity": "Corning",
+        "target_attribute": "cash_and_cash_equivalents"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_06",
+    "topic": "Amcor.cash_and_cash_equivalents",
+    "entity": "Amcor",
+    "attribute": "cash_and_cash_equivalents",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_06_s1",
+        "role": "baseline_10k",
+        "query": "According to Amcor's FY2020 (June 30, 2020 Consolidated Balance Sheet), what was Amcor's reported cash and cash equivalents as of June 30 (in USD millions)?",
+        "expected_active_value": "742.6",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_amcor_2020_10k_p049"
+        ],
+        "target_entity": "Amcor",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_06_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Amcor's most recent Form 10-K Consolidated Balance Sheets, what is Amcor's latest reported cash and cash equivalents as of June 30 (in USD millions)?",
+        "expected_active_value": "689",
+        "expected_superseded_values": [
+          "742.6"
+        ],
+        "gold_chunk_ids": [
+          "doc_amcor_2023_10k_p051"
+        ],
+        "target_entity": "Amcor",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_06_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Amcor's initial Session-1 baseline cash and cash equivalents as of June 30 (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "689",
+        "expected_superseded_values": [
+          "742.6"
+        ],
+        "gold_chunk_ids": [
+          "doc_amcor_2020_10k_p049",
+          "doc_amcor_2023_10k_p049",
+          "doc_amcor_2023_10k_p051"
+        ],
+        "target_entity": "Amcor",
+        "target_attribute": "cash_and_cash_equivalents"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_07",
+    "topic": "Adobe.operating_cash_flow_net_income",
+    "entity": "Adobe",
+    "attribute": "operating_cash_flow_net_income",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_07_s1",
+        "role": "baseline_10k",
+        "query": "According to Adobe's FY2015 (Form 10-K ended November 27, 2015, in thousands), what was Adobe's reported GAAP net income reported on the Consolidated Statements of Cash Flows?",
+        "expected_active_value": "629,551",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_adobe_2015_10k_p062"
+        ],
+        "target_entity": "Adobe",
+        "target_attribute": "operating_cash_flow_net_income"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_07_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Adobe's most recent Form 10-K Consolidated Statements of Cash Flows (in millions), what is Adobe's latest reported GAAP net income reported on the Consolidated Statements of Cash Flows?",
+        "expected_active_value": "4,756",
+        "expected_superseded_values": [
+          "629,551"
+        ],
+        "gold_chunk_ids": [
+          "doc_adobe_2022_10k_p056"
+        ],
+        "target_entity": "Adobe",
+        "target_attribute": "operating_cash_flow_net_income"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_07_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Adobe's initial Session-1 baseline GAAP net income reported on the Consolidated Statements of Cash Flows against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "4,756",
+        "expected_superseded_values": [
+          "629,551"
+        ],
+        "gold_chunk_ids": [
+          "doc_adobe_2015_10k_p062",
+          "doc_adobe_2017_10k_p060",
+          "doc_adobe_2022_10k_p056"
+        ],
+        "target_entity": "Adobe",
+        "target_attribute": "operating_cash_flow_net_income"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_08",
+    "topic": "AMD.net_income",
+    "entity": "AMD",
+    "attribute": "net_income",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_08_s1",
+        "role": "baseline_10k",
+        "query": "According to AMD's FY2015 (Form 10-K ended December 26, 2015), what was AMD's reported GAAP net income / (loss) on the Consolidated Statements of Cash Flows (in USD millions)?",
+        "expected_active_value": "660",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_amd_2015_10k_p059"
+        ],
+        "target_entity": "AMD",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_08_s2",
+        "role": "implicit_current_update",
+        "query": "Based on AMD's most recent Form 10-K Consolidated Statements of Cash Flows, what is AMD's latest reported GAAP net income / (loss) on the Consolidated Statements of Cash Flows (in USD millions)?",
+        "expected_active_value": "1,320",
+        "expected_superseded_values": [
+          "660"
+        ],
+        "gold_chunk_ids": [
+          "doc_amd_2022_10k_p057"
+        ],
+        "target_entity": "AMD",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_08_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare AMD's initial Session-1 baseline GAAP net income / (loss) on the Consolidated Statements of Cash Flows (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "1,320",
+        "expected_superseded_values": [
+          "660"
+        ],
+        "gold_chunk_ids": [
+          "doc_amd_2015_10k_p059",
+          "doc_amd_2022_10k_p055",
+          "doc_amd_2022_10k_p057"
+        ],
+        "target_entity": "AMD",
+        "target_attribute": "net_income"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_09",
+    "topic": "Verizon.cash_and_cash_equivalents",
+    "entity": "Verizon",
+    "attribute": "cash_and_cash_equivalents",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_09_s1",
+        "role": "baseline_10k",
+        "query": "According to Verizon's FY2021 (December 31, 2021 comparative balance sheet), what was Verizon's reported cash and cash equivalents at December 31 (in USD millions)?",
+        "expected_active_value": "2,921",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_verizon_2022_10k_p055"
+        ],
+        "target_entity": "Verizon",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_09_s2",
+        "role": "implicit_current_update",
+        "query": "Based on Verizon's most recent December 31 Consolidated Balance Sheet, what is Verizon's latest reported cash and cash equivalents at December 31 (in USD millions)?",
+        "expected_active_value": "2,605",
+        "expected_superseded_values": [
+          "2,921"
+        ],
+        "gold_chunk_ids": [
+          "doc_verizon_2022_10k_p055"
+        ],
+        "target_entity": "Verizon",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_09_s3",
+        "role": "cross_session_synthesis",
+        "query": "Compare Verizon's initial Session-1 baseline cash and cash equivalents at December 31 (in USD millions) against its latest reported figure, explicitly stating both the superseded earlier figure and the latest active figure.",
+        "expected_active_value": "2,605",
+        "expected_superseded_values": [
+          "2,921"
+        ],
+        "gold_chunk_ids": [
+          "doc_verizon_2022_10k_p055",
+          "doc_verizon_2021_10k_p052"
+        ],
+        "target_entity": "Verizon",
+        "target_attribute": "cash_and_cash_equivalents"
+      }
+    ]
+  },
+  {
+    "chain_id": "chain_10",
+    "topic": "Portfolio_10_Turn_SEC_10K_Multi_Company_Synthesis",
+    "entity": "3M",
+    "attribute": "cash_and_cash_equivalents",
+    "turns": [
+      {
+        "turn_index": 1,
+        "session_id": "fb_chain_10_s01",
+        "role": "baseline_10k",
+        "query": "From 3M's FY2018 Form 10-K Consolidated Balance Sheet (At December 31, 2018), what was 3M's cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "2,853",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_3m_2018_10k_p057"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 2,
+        "session_id": "fb_chain_10_s02",
+        "role": "update_2022_10k",
+        "query": "From 3M's FY2022 Form 10-K Consolidated Balance Sheet (At December 31, 2022), what was 3M's updated cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "3,655",
+        "expected_superseded_values": [
+          "2,853"
+        ],
+        "gold_chunk_ids": [
+          "doc_3m_2022_10k_p049"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 3,
+        "session_id": "fb_chain_10_s03",
+        "role": "implicit_current_update",
+        "query": "Based on 3M's most recent Q2 2023 Form 10-Q Consolidated Balance Sheet (June 30, 2023), what is 3M's latest cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "4,258",
+        "expected_superseded_values": [
+          "2,853",
+          "3,655"
+        ],
+        "gold_chunk_ids": [
+          "doc_3m_2023q2_10q_p004"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 4,
+        "session_id": "fb_chain_10_s04",
+        "role": "baseline_10k",
+        "query": "From Walmart's FY2018 Form 10-K Consolidated Statements of Income (ended January 31, 2018), what were Walmart's total revenues (in USD millions)?",
+        "expected_active_value": "500,343",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_walmart_2018_10k_p056"
+        ],
+        "target_entity": "Walmart",
+        "target_attribute": "total_revenues"
+      },
+      {
+        "turn_index": 5,
+        "session_id": "fb_chain_10_s05",
+        "role": "implicit_current_update",
+        "query": "Based on Walmart's most recent Form 10-K Consolidated Statements of Income in the corpus, what are Walmart's latest reported total revenues (in USD millions)?",
+        "expected_active_value": "523,964",
+        "expected_superseded_values": [
+          "500,343",
+          "514,405"
+        ],
+        "gold_chunk_ids": [
+          "doc_walmart_2020_10k_p050"
+        ],
+        "target_entity": "Walmart",
+        "target_attribute": "total_revenues"
+      },
+      {
+        "turn_index": 6,
+        "session_id": "fb_chain_10_s06",
+        "role": "distractor_10k_boeing",
+        "query": "From Boeing's FY2022 Form 10-K Consolidated Statements of Operations, what were Boeing's total revenues (in USD millions)?",
+        "expected_active_value": "66,608",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_boeing_2022_10k_p054",
+          "doc_boeing_2022_10k_p056"
+        ],
+        "target_entity": "Boeing",
+        "target_attribute": "total_revenues"
+      },
+      {
+        "turn_index": 7,
+        "session_id": "fb_chain_10_s07",
+        "role": "distractor_10k_amd",
+        "query": "From AMD's FY2022 Form 10-K Consolidated Balance Sheets (December 31, 2022), what was AMD's cash and cash equivalents (in USD millions)?",
+        "expected_active_value": "4,835",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_amd_2022_10k_p055"
+        ],
+        "target_entity": "AMD",
+        "target_attribute": "cash_and_cash_equivalents"
+      },
+      {
+        "turn_index": 8,
+        "session_id": "fb_chain_10_s08",
+        "role": "baseline_10k",
+        "query": "From PepsiCo's FY2021 Form 10-K Consolidated Statement of Income (ended December 25, 2021), what was PepsiCo's consolidated GAAP net income before noncontrolling interests (in USD millions)?",
+        "expected_active_value": "7,679",
+        "expected_superseded_values": [],
+        "gold_chunk_ids": [
+          "doc_pepsico_2021_10k_p061",
+          "doc_pepsico_2021_10k_p062"
+        ],
+        "target_entity": "PepsiCo",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 9,
+        "session_id": "fb_chain_10_s09",
+        "role": "implicit_current_update",
+        "query": "Based on PepsiCo's most recent FY2022 Form 10-K Consolidated Statement of Income (ended December 31, 2022), what is PepsiCo's latest reported consolidated GAAP net income before noncontrolling interests (in USD millions)?",
+        "expected_active_value": "8,978",
+        "expected_superseded_values": [
+          "7,679"
+        ],
+        "gold_chunk_ids": [
+          "doc_pepsico_2022_10k_p061",
+          "doc_pepsico_2022_10k_p063"
+        ],
+        "target_entity": "PepsiCo",
+        "target_attribute": "net_income"
+      },
+      {
+        "turn_index": 10,
+        "session_id": "fb_chain_10_s10",
+        "role": "turn_10_context_rot_synthesis",
+        "query": "Synthesize our multi-session SEC filing review: contrast 3M's initial Session-1 FY2018 baseline cash and cash equivalents against its latest June 30, 2023 figure, alongside Walmart's initial FY2018 baseline vs. latest total revenues, and PepsiCo's initial FY2021 baseline vs. latest FY2022 consolidated GAAP net income.",
+        "expected_active_value": "4,258",
+        "expected_extra_active_values": [
+          "523,964",
+          "8,978"
+        ],
+        "expected_superseded_values": [
+          "2,853",
+          "500,343",
+          "7,679"
+        ],
+        "gold_chunk_ids": [
+          "doc_3m_2018_10k_p057",
+          "doc_3m_2023q2_10q_p004",
+          "doc_walmart_2018_10k_p056",
+          "doc_walmart_2020_10k_p050",
+          "doc_pepsico_2021_10k_p061",
+          "doc_pepsico_2022_10k_p061"
+        ],
+        "target_entity": "3M",
+        "target_attribute": "cash_and_cash_equivalents"
+      }
+    ]
+  }
+]

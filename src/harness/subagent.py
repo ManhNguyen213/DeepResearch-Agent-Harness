@@ -76,7 +76,12 @@ class IsolatedSubAgentWorker:
                     "extract a concise synthesis (150-300 words) with inline [chunk_id] citations "
                     "plus atomic EvidenceClaim items. Every claim MUST use an exact chunk_id "
                     "from the provided chunks, match canonical Target Entities when applicable, "
-                    "use snake_case attribute names, and format valid_from as YYYY-MM-DD."
+                    "use time-agnostic snake_case attribute names (e.g. cash_and_cash_equivalents, "
+                    "total_revenues, net_income — NEVER embed years or quarters like fy2018 or 2022 "
+                    "inside attribute), and format valid_from strictly as YYYY-MM-DD. "
+                    "When multiple chunks report values from different published_date periods, "
+                    "always check published_date so more recent filings take precedence "
+                    "over earlier filings for latest or current-state questions."
                 ),
             },
             {

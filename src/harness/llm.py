@@ -23,6 +23,9 @@ Design Rationale:
 """
 
 import logging
+import re
+import time
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any, NamedTuple, TypeVar
 
@@ -31,6 +34,7 @@ import truststore
 from pydantic import BaseModel, ValidationError
 
 from src.config import HarnessSettings, get_settings
+from src.observability.telemetry import record_llm_call
 
 truststore.inject_into_ssl()
 logger = logging.getLogger(__name__)
@@ -43,6 +47,8 @@ _FALLBACK_MODELS = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 )
+# Models that hit a hard daily quota ('requests per day') in this process are skipped on later calls
+_daily_exhausted_models: set[str] = set()
 
 
 class LLMResult(NamedTuple):
@@ -135,11 +141,57 @@ def _disable_sdk_retries(client: Any) -> None:
 
 
 def _candidate_models(primary: str) -> list[str]:
-    candidates = [primary]
+    all_cands = [primary]
     for m in _FALLBACK_MODELS:
-        if m not in candidates:
-            candidates.append(m)
-    return candidates
+        if m not in all_cands:
+            all_cands.append(m)
+    active = [m for m in all_cands if m not in _daily_exhausted_models]
+    return active or all_cands
+
+
+_RETRY_IN_RE = re.compile(r"retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
+_TRANSIENT_MARKERS = (
+    "429",
+    "too_many_requests",
+    "rate limit",
+    "resource_exhausted",
+    "503",
+    "service_unavailable",
+    "unavailable",
+    "high demand",
+    "timed out",
+    "timeout",
+)
+_NON_RETRYABLE_MARKERS = (
+    "not allowed by policy",
+    "permissiondenied",
+    "invalid api key",
+    "401",
+    "403",
+)
+
+
+def _is_transient_cascade_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` represents a temporary 429/503/timeout worth backing off."""
+    msg = str(exc).lower()
+    if any(m in msg for m in _NON_RETRYABLE_MARKERS):
+        return False
+    if "requests per day" in msg or "perday" in msg:
+        return False
+    return any(m in msg for m in _TRANSIENT_MARKERS)
+
+
+def _compute_backoff_delay(
+    exc: BaseException | None, round_idx: int, base_seconds: float
+) -> float:
+    """Honor server 'Please retry in Xs' hints when present, else exponential backoff capped at 60s."""
+    exp_wait = min(60.0, base_seconds * (2**round_idx))
+    if exc is not None:
+        match = _RETRY_IN_RE.search(str(exc))
+        if match:
+            hinted = float(match.group(1)) + 1.5
+            return min(60.0, max(exp_wait, hinted))
+    return exp_wait
 
 
 def _invoke_with_fallback(
@@ -147,21 +199,60 @@ def _invoke_with_fallback(
     primary_model: str,
     base_kwargs: dict[str, Any],
     timeout_sec: float,
+    *,
+    max_backoff_rounds: int = 0,
+    backoff_base_seconds: float = 16.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[Any, str]:
-    """Call ``client.interactions.create`` across candidate models; return ``(interaction, model)``."""
+    """Call ``client.interactions.create`` across candidate models with transient 429/503 backoff."""
     last_exc: BaseException | None = None
-    for candidate in _candidate_models(primary_model):
-        try:
-            interaction = client.interactions.create(
-                **base_kwargs, model=candidate, timeout=timeout_sec
+    for round_idx in range(max_backoff_rounds + 1):
+        saw_transient = False
+        transient_exc: BaseException | None = None
+        for candidate in _candidate_models(primary_model):
+            try:
+                interaction = client.interactions.create(
+                    **base_kwargs, model=candidate, timeout=timeout_sec
+                )
+            except _RECOVERABLE_ERRORS as exc:
+                last_exc = exc
+                err_str = str(exc).lower()
+                if "requests per day" in err_str or "perday" in err_str:
+                    _daily_exhausted_models.add(candidate)
+                    logger.warning(
+                        "Model %s exhausted daily quota; circuit-breaking it for remaining calls.",
+                        candidate,
+                    )
+                else:
+                    if _is_transient_cascade_error(exc):
+                        saw_transient = True
+                        transient_exc = exc
+                    logger.warning(
+                        "Model %s failed (%s); trying next fallback model.", candidate, exc
+                    )
+                continue
+            if candidate != primary_model or round_idx > 0:
+                logger.info(
+                    "Primary model %s unavailable; answered by %s (round %d).",
+                    primary_model,
+                    candidate,
+                    round_idx + 1,
+                )
+            return interaction, candidate
+
+        if round_idx < max_backoff_rounds and saw_transient:
+            wait_sec = _compute_backoff_delay(transient_exc, round_idx, backoff_base_seconds)
+            logger.warning(
+                "All candidate Gemini models hit transient rate-limit/overload; "
+                "backing off %.1fs before retry round %d/%d.",
+                wait_sec,
+                round_idx + 1,
+                max_backoff_rounds,
             )
-        except _RECOVERABLE_ERRORS as exc:
-            last_exc = exc
-            logger.warning("Model %s failed (%s); trying next fallback model.", candidate, exc)
+            sleep_fn(wait_sec)
             continue
-        if candidate != primary_model:
-            logger.warning("Primary model %s unavailable; answered by %s.", primary_model, candidate)
-        return interaction, candidate
+        break
+
     raise LLMGatewayError(str(last_exc)) from last_exc
 
 
@@ -194,17 +285,29 @@ def generate_structured(
     if system_instruction:
         kwargs["system_instruction"] = system_instruction
 
+    t0 = time.perf_counter()
+    backoff_rounds = cfg.llm_backoff_rounds if has_valid_gemini_key(cfg) else 0
     interaction, used_model = _invoke_with_fallback(
         _get_client(cfg.gemini_api_key),
         model or cfg.default_llm_model,
         kwargs,
         cfg.llm_timeout_seconds,
+        max_backoff_rounds=backoff_rounds,
+        backoff_base_seconds=cfg.llm_backoff_base_seconds,
     )
+    latency_ms = (time.perf_counter() - t0) * 1000.0
     try:
         parsed = schema.model_validate_json(interaction.output_text or "{}")
     except ValidationError as exc:
         raise LLMGatewayError(f"Model {used_model} returned invalid JSON: {exc}") from exc
     in_tok, out_tok = _usage_tokens(interaction)
+    record_llm_call(
+        model=used_model,
+        input_tokens=in_tok or max(1, len(prompt) // 4),
+        output_tokens=out_tok or max(1, len(interaction.output_text or "") // 4),
+        latency_ms=latency_ms,
+        operation=f"structured:{schema.__name__}",
+    )
     return LLMResult(parsed, in_tok, out_tok, used_model)
 
 
@@ -221,11 +324,24 @@ def generate_text(
     if system_instruction:
         kwargs["system_instruction"] = system_instruction
 
+    t0 = time.perf_counter()
+    backoff_rounds = cfg.llm_backoff_rounds if has_valid_gemini_key(cfg) else 0
     interaction, used_model = _invoke_with_fallback(
         _get_client(cfg.gemini_api_key),
         model or cfg.default_llm_model,
         kwargs,
         cfg.llm_timeout_seconds,
+        max_backoff_rounds=backoff_rounds,
+        backoff_base_seconds=cfg.llm_backoff_base_seconds,
     )
+    latency_ms = (time.perf_counter() - t0) * 1000.0
+    text_out = (interaction.output_text or "").strip()
     in_tok, out_tok = _usage_tokens(interaction)
-    return LLMResult((interaction.output_text or "").strip(), in_tok, out_tok, used_model)
+    record_llm_call(
+        model=used_model,
+        input_tokens=in_tok or max(1, len(prompt) // 4),
+        output_tokens=out_tok or max(1, len(text_out) // 4),
+        latency_ms=latency_ms,
+        operation="generate_text",
+    )
+    return LLMResult(text_out, in_tok, out_tok, used_model)

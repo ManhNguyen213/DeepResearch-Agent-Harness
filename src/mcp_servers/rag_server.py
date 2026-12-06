@@ -17,6 +17,7 @@ from qdrant_client import QdrantClient
 
 from src.config import get_settings
 from src.memory.embeddings import get_shared_embedder
+from src.observability.telemetry import record_tool_event
 from src.observability.tracing import observe, update_span_io
 from src.retrieval.hybrid_retriever import (
     CrossEncoderReranker,
@@ -77,6 +78,7 @@ def hybrid_search(query: str, top_k: int = 5, date_filter: str | None = None) ->
     Returns:
         List of serialized RetrievedChunk dictionaries containing deterministic chunk_ids.
     """
+    record_tool_event("retrieval")
     chunks = get_retriever().search(query=query, top_k=top_k, date_filter=date_filter)
     results = [c.model_dump() for c in chunks]
     update_span_io(

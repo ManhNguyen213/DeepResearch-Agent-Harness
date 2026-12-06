@@ -105,7 +105,8 @@ class SessionDistiller:
         capture_output=False,
     )
     def _draft_rule(self, state: HarnessState) -> _RuleDraft | None:
-        if self._should_use_llm():
+        is_multi_step = state.iteration_count > 1 or len(state.sub_queries) >= 2
+        if self._should_use_llm() and is_multi_step:
             plan = "\n".join(f"- {sq.query_text}" for sq in state.sub_queries)
             prompt = (
                 f"Research question: {state.user_query}\n"
@@ -169,7 +170,8 @@ class SessionDistiller:
             return None
 
         rule: dict | None = None
-        if success:
+        # Distil a new/updated ProceduralRule only when fresh corpus claims were learned this session
+        if success and new_verified > 0:
             draft = self._draft_rule(state)
             if draft is not None:
                 total = len(state.verified_claims) + len(state.rejected_claims)

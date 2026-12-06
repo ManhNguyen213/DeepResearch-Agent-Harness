@@ -32,6 +32,17 @@ class HarnessSettings(BaseSettings):
         gt=0,
         description="Per-call timeout for a single Gemini request before failing over to the next model",
     )
+    llm_backoff_rounds: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+        description="Extra cascade retry rounds with backoff when all models hit transient 429/503/timeout",
+    )
+    llm_backoff_base_seconds: float = Field(
+        default=16.0,
+        ge=0.0,
+        description="Base wait seconds before retrying the model cascade after transient 429/503 errors",
+    )
 
     # Observability (Langfuse)
     langfuse_public_key: str = Field(default="", description="Langfuse Public Key")

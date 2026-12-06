@@ -26,6 +26,21 @@ from src.schemas.evidence import EvidenceClaim
 logger = logging.getLogger(__name__)
 
 _DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?")
+_ATTR_TEMPORAL_TOKEN_RE = re.compile(
+    r"(?:^|_)(?:fy_?(?:19|20)\d{2}|q[1-4]_?(?:19|20)\d{2}|(?:19|20)\d{2})(?=$|_)",
+    re.IGNORECASE,
+)
+
+
+def _strip_temporal_tokens_from_attribute(attribute: str) -> str:
+    """Remove accidental fiscal-year/quarter tokens from ``attribute`` while preserving non-temporal names."""
+    if not _ATTR_TEMPORAL_TOKEN_RE.search(attribute):
+        return attribute
+    cleaned = attribute
+    while _ATTR_TEMPORAL_TOKEN_RE.search(cleaned):
+        cleaned = _ATTR_TEMPORAL_TOKEN_RE.sub("_", cleaned)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned or attribute
 
 
 class CommitReport:
@@ -86,10 +101,11 @@ class MemoryCommitter:
                 logger.info(
                     "No date for %s/%s; using session date %s.", claim.entity, claim.attribute, valid_from
                 )
+            canonical_attr = _strip_temporal_tokens_from_attribute(claim.attribute)
             try:
                 record = tools.commit_temporal_memory(
                     entity=claim.entity,
-                    attribute=claim.attribute,
+                    attribute=canonical_attr,
                     value=claim.value,
                     valid_from=valid_from,
                     source_chunk_id=claim.source_chunk_id,

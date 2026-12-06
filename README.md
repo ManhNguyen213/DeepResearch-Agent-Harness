@@ -23,8 +23,9 @@
    - **Tier 2 (Temporal Semantic Memory - `temporal_store.py`):** Stores verified facts with temporal validity (`valid_from`, `valid_to`, `status: ACTIVE | SUPERSEDED`) and non-destructive **Temporal Conflict Resolution**.
    - **Tier 3 (Episodic & Procedural Memory - `episodic_store.py`):** Stores past research traces and reusable query strategies.
    - **FastMCP Servers (`rag_server.py`, `memory_server.py`):** Standardized Model Context Protocol servers for Hybrid RAG (Qdrant Dense + BM25 + Reranker) and Memory Read/Write operations.
-4. **Layer 4 – Observability & Evaluation (`src/observability/` & `tests/`):**
-   - Telemetry and token/latency tracing powered by **Langfuse**.
+4. **Layer 4 – Observability & Evaluation (`src/observability/`, `src/baselines/`, `scripts/`):**
+   - Telemetry, thread-safe `RunTelemetry` token/latency accounting, and OpenTelemetry context propagation powered by **Langfuse**.
+   - 3-Dimensional Benchmark Suite (`scripts/run_benchmarks.py`) built on real corporate SEC 10-K/10-Q/8-K filings from **`PatronusAI/financebench`** (`data/corpus/financebench_sec_filings.jsonl`, 810 real filing pages), comparing **System 1 (Hybrid RAG GR1)** vs. **System 2 (Standard ReAct Agent)** vs. **System 3 (Proposed Harness + 3-Tier Memory)** across Multi-hop Financial QA (`Dataset A`, 50 items) and Multi-session SEC Temporal Chains (`Dataset B`, 10 chains / 37 turns).
 
 ---
 
@@ -40,4 +41,8 @@ Copy-Item .env.example .env
 
 # 3. Run unit tests
 uv run pytest -v
+
+# 4. Rebuild benchmark datasets & run 3D Benchmark (smoke or full)
+uv run python scripts/build_benchmark_datasets.py
+uv run python scripts/run_benchmarks.py --mode smoke
 ```

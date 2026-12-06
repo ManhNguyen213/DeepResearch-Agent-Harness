@@ -17,7 +17,12 @@ build/
 # Local Databases & Storage
 data/*
 !data/raw/
+data/raw/financebench/pdfs/
+data/raw/gr1_archive/
 !data/benchmark/
+!data/benchmarks/
+data/benchmarks/results/_isolated_memory/
+!data/corpus/
 *.db
 *.sqlite
 *.sqlite3

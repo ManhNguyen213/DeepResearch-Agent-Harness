@@ -21,6 +21,8 @@ from src.config import get_settings
 from src.memory.embeddings import get_shared_embedder
 from src.memory.episodic_store import EpisodicProceduralStore
 from src.memory.temporal_store import TemporalSemanticStore
+from src.observability.telemetry import record_tool_event
+from src.observability.tracing import observe, update_span_io
 from src.schemas.memory import EpisodicLogRecord, ProceduralRule, TemporalFactRecord
 
 mcp = FastMCP("DeepResearch-CognitiveMemory-Server")
@@ -62,6 +64,12 @@ def get_episodic_store() -> EpisodicProceduralStore:
 
 
 @mcp.tool()
+@observe(
+    name="query-temporal-memory",
+    as_type="retriever",
+    capture_input=False,
+    capture_output=False,
+)
 def query_temporal_memory(
     entity: str,
     attribute: str | None = None,
@@ -74,22 +82,46 @@ def query_temporal_memory(
         attribute: Optional attribute filter (e.g., 'AI_Capex_Investment').
         active_only: If True, returns only ACTIVE records; if False, includes SUPERSEDED history.
     """
+    record_tool_event("memory_read")
     store = get_memory_store()
     records = store.get_facts(entity=entity, attribute=attribute, active_only=active_only)
-    return [r.model_dump() for r in records]
+    out = [r.model_dump() for r in records]
+    update_span_io(
+        input_data={"entity": entity, "attribute": attribute, "active_only": active_only},
+        output_data={"facts_returned": len(out), "facts": out},
+    )
+    return out
 
 
 @mcp.tool()
+@observe(
+    name="search-temporal-memory",
+    as_type="retriever",
+    capture_input=False,
+    capture_output=False,
+)
 def search_temporal_memory(query: str, top_k: int = 5, active_only: bool = True) -> list[dict]:
     """Semantic (vector) search over Temporal Semantic Memory.
 
     Returns facts as dictionaries with an extra ``score`` (cosine similarity) field.
     """
+    record_tool_event("memory_read")
     hits = get_memory_store().search_similar(query=query, top_k=top_k, active_only=active_only)
-    return [{**record.model_dump(), "score": score} for record, score in hits]
+    out = [{**record.model_dump(), "score": score} for record, score in hits]
+    update_span_io(
+        input_data={"query": query, "top_k": top_k, "active_only": active_only},
+        output_data={"facts_returned": len(out), "facts": out},
+    )
+    return out
 
 
 @mcp.tool()
+@observe(
+    name="commit-temporal-memory",
+    as_type="tool",
+    capture_input=False,
+    capture_output=False,
+)
 def commit_temporal_memory(
     entity: str,
     attribute: str,
@@ -99,6 +131,7 @@ def commit_temporal_memory(
     confidence_score: float = 0.90,
 ) -> dict:
     """Commit a verified fact to Temporal Semantic Memory with automatic conflict resolution."""
+    record_tool_event("memory_write")
     store = get_memory_store()
     record = TemporalFactRecord(
         entity=entity,
@@ -109,17 +142,40 @@ def commit_temporal_memory(
         confidence_score=confidence_score,
     )
     committed = store.commit_fact(record)
-    return committed.model_dump()
+    out = committed.model_dump()
+    update_span_io(
+        input_data={
+            "entity": entity,
+            "attribute": attribute,
+            "value": value,
+            "valid_from": valid_from,
+            "source_chunk_id": source_chunk_id,
+        },
+        output_data=out,
+    )
+    return out
 
 
 @mcp.tool()
+@observe(
+    name="get-procedural-rules",
+    as_type="retriever",
+    capture_input=False,
+    capture_output=False,
+)
 def get_procedural_rules(query: str = "", limit: int = 5) -> list[dict]:
     """Return Procedural Memory rules whose ``domain_pattern`` matches the query.
 
     With an empty query, returns the globally most effective rules (used at session start).
     """
+    record_tool_event("memory_read")
     rules = get_episodic_store().search_procedural_rules(query=query, limit=limit)
-    return [r.model_dump() for r in rules]
+    out = [r.model_dump() for r in rules]
+    update_span_io(
+        input_data={"query": query, "limit": limit},
+        output_data={"rules_returned": len(out), "rules": out},
+    )
+    return out
 
 
 @mcp.tool()

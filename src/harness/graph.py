@@ -32,7 +32,16 @@ from src.harness.llm import generate_text, has_valid_gemini_key
 from src.harness.planner import QueryPlanner
 from src.harness.subagent import IsolatedSubAgentWorker
 from src.harness.verifier import VerificationGate
+from src.observability.telemetry import (
+    RunTelemetry,
+    _get_collector,
+    collect_run_telemetry,
+    time_node_execution,
+)
 from src.observability.tracing import (
+    attach_otel_context,
+    capture_otel_context,
+    get_active_trace_info,
     observe,
     record_generation_metrics,
     trace_harness_session,
@@ -73,22 +82,28 @@ def build_harness_graph(
     committer = MemoryCommitter()
     distiller = SessionDistiller(use_llm=use_llm)
 
+    parent_otel_ctx: list[Any] = [None]
+
     def context_controller_node(state: HarnessState) -> dict[str, Any]:
-        compacted = compactor.compact_state(state)
-        was_compacted = len(compacted.snapshots) > len(state.snapshots)
-        return {
-            "procedural_rules": compacted.procedural_rules,
-            "snapshots": compacted.snapshots,
-            "scratchpad": compacted.scratchpad,
-            "evidence_cards": CLEAR_CARDS_SENTINEL if was_compacted else compacted.evidence_cards,
-            "current_token_estimate": compacted.current_token_estimate,
-        }
+        parent_otel_ctx[0] = capture_otel_context()
+        with time_node_execution("context_controller"):
+            compacted = compactor.compact_state(state)
+            was_compacted = len(compacted.snapshots) > len(state.snapshots)
+            return {
+                "procedural_rules": compacted.procedural_rules,
+                "snapshots": compacted.snapshots,
+                "scratchpad": compacted.scratchpad,
+                "evidence_cards": CLEAR_CARDS_SENTINEL if was_compacted else compacted.evidence_cards,
+                "current_token_estimate": compacted.current_token_estimate,
+            }
 
     def planner_node(state: HarnessState) -> dict[str, Any]:
-        plan_updates = planner.plan(state)
-        updated_state = state.model_copy(update=plan_updates)
-        plan_updates["current_token_estimate"] = compactor.compute_state_tokens(updated_state)
-        return plan_updates
+        parent_otel_ctx[0] = capture_otel_context()
+        with time_node_execution("planner"):
+            plan_updates = planner.plan(state)
+            updated_state = state.model_copy(update=plan_updates)
+            plan_updates["current_token_estimate"] = compactor.compute_state_tokens(updated_state)
+            return plan_updates
 
     def dispatch_subagents(state: HarnessState) -> list[Send] | str:
         """Fan-out pending SubQueryTask items in parallel via LangGraph Send API."""
@@ -103,78 +118,111 @@ def build_harness_graph(
         No lock is held here: LangGraph runs the ``Send`` branches in parallel threads and the
         retriever / stores are safe for concurrent reads (covered by a regression test).
         """
-        if isinstance(task, HarnessState):
-            cards = [
-                subagent_worker.execute_isolated(task=sq)
-                for sq in task.sub_queries
-                if not sq.completed
-            ]
-            return {"evidence_cards": cards}
-        sub_task = task if isinstance(task, SubQueryTask) else SubQueryTask.model_validate(task)
-        card = subagent_worker.execute_isolated(task=sub_task)
-        return {"evidence_cards": [card]}
+        with attach_otel_context(parent_otel_ctx[0]), time_node_execution("subagent_worker"):
+            if isinstance(task, HarnessState):
+                cards = [
+                    subagent_worker.execute_isolated(task=sq)
+                    for sq in task.sub_queries
+                    if not sq.completed
+                ]
+                return {"evidence_cards": cards}
+            sub_task = task if isinstance(task, SubQueryTask) else SubQueryTask.model_validate(task)
+            card = subagent_worker.execute_isolated(task=sub_task)
+            return {"evidence_cards": [card]}
 
     def verification_gate_node(state: HarnessState) -> dict[str, Any]:
-        # Only cards that have not been gated yet: re-verifying old cards each round would
-        # duplicate rejected claims and waste judge calls.
-        new_cards = [c for c in state.evidence_cards if c.sub_query_id not in state.gated_sub_query_ids]
-        per_card = verifier.verify_by_card(new_cards)
+        with time_node_execution("verification_gate"):
+            # Only cards that have not been gated yet: re-verifying old cards each round would
+            # duplicate rejected claims and waste judge calls.
+            new_cards = [
+                c for c in state.evidence_cards if c.sub_query_id not in state.gated_sub_query_ids
+            ]
+            per_card = verifier.verify_by_card(new_cards)
 
-        rejected: list = []
-        card_claims: list = []
-        feedback: list[str] = []
-        for card in new_cards:
-            card_verified, card_rejected = per_card[card.sub_query_id]
-            card_claims.extend(card_verified)
-            rejected.extend(card_rejected)
-            # A degraded card means "LLM unavailable": retrying cannot help, so do not loop on it.
-            if not card_verified and not card.degraded:
-                feedback.append(card.sub_query)
+            rejected: list = []
+            card_claims: list = []
+            feedback: list[str] = []
+            for card in new_cards:
+                card_verified, card_rejected = per_card[card.sub_query_id]
+                card_claims.extend(card_verified)
+                rejected.extend(card_rejected)
+                # A degraded card means "LLM unavailable": retrying cannot help, so do not loop on it.
+                if not card_verified and not card.degraded:
+                    feedback.append(card.sub_query)
 
-        seen = {(c.entity, c.attribute, c.source_chunk_id) for c in state.verified_claims}
-        fresh: list = []
-        for c in card_claims:
-            key = (c.entity, c.attribute, c.source_chunk_id)
-            if key not in seen:
-                seen.add(key)
-                fresh.append(c)
-        merged_verified = list(state.verified_claims) + fresh
-        needs_more = bool(feedback) and state.iteration_count < settings.max_research_iterations
+            seen = {(c.entity, c.attribute, c.source_chunk_id) for c in state.verified_claims}
+            fresh: list = []
+            for c in card_claims:
+                key = (c.entity, c.attribute, c.source_chunk_id)
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append(c)
+            merged_verified = list(state.verified_claims) + fresh
+            needs_more = bool(feedback) and state.iteration_count < settings.max_research_iterations
 
-        completed_sub_queries = [
-            sq.model_copy(update={"completed": True}) for sq in state.sub_queries
-        ]
-        next_state = state.model_copy(
-            update={
+            completed_sub_queries = [
+                sq.model_copy(update={"completed": True}) for sq in state.sub_queries
+            ]
+            next_state = state.model_copy(
+                update={
+                    "sub_queries": completed_sub_queries,
+                    "verified_claims": merged_verified,
+                    "rejected_claims": list(state.rejected_claims) + rejected,
+                }
+            )
+            return {
                 "sub_queries": completed_sub_queries,
                 "verified_claims": merged_verified,
-                "rejected_claims": list(state.rejected_claims) + rejected,
+                "rejected_claims": next_state.rejected_claims,
+                "pending_commit_claims": list(state.pending_commit_claims) + fresh,
+                "gated_sub_query_ids": list(state.gated_sub_query_ids)
+                + [c.sub_query_id for c in new_cards],
+                "verification_feedback": feedback if needs_more else [],
+                "current_token_estimate": compactor.compute_state_tokens(next_state),
+                "needs_more_research": needs_more,
             }
-        )
-        return {
-            "sub_queries": completed_sub_queries,
-            "verified_claims": merged_verified,
-            "rejected_claims": next_state.rejected_claims,
-            "pending_commit_claims": list(state.pending_commit_claims) + fresh,
-            "gated_sub_query_ids": list(state.gated_sub_query_ids)
-            + [c.sub_query_id for c in new_cards],
-            "verification_feedback": feedback if needs_more else [],
-            "current_token_estimate": compactor.compute_state_tokens(next_state),
-            "needs_more_research": needs_more,
-        }
 
     def memory_commit_node(state: HarnessState) -> dict[str, Any]:
         """Write newly verified claims to Temporal Semantic Memory (the only long-term writer)."""
-        report = committer.commit(state.pending_commit_claims)
-        return {
-            "committed_memory_ids": list(state.committed_memory_ids) + report.committed_ids,
-            "pending_commit_claims": [],
-        }
+        with time_node_execution("memory_commit"):
+            report = committer.commit(state.pending_commit_claims)
+            return {
+                "committed_memory_ids": list(state.committed_memory_ids) + report.committed_ids,
+                "pending_commit_claims": [],
+            }
 
     def learn_node(state: HarnessState) -> dict[str, Any]:
         """Log the episode and distil a ProceduralRule from successful sessions."""
-        distiller.distill(state, new_verified=len(state.committed_memory_ids))
-        return {"current_token_estimate": state.current_token_estimate}
+        with time_node_execution("learn"):
+            distiller.distill(state, new_verified=len(state.committed_memory_ids))
+            return {"current_token_estimate": state.current_token_estimate}
+
+    @observe(
+        name="final-report-synthesis",
+        as_type="generation",
+        capture_input=False,
+        capture_output=False,
+    )
+    def _synthesize_with_llm(prompt: str, user_query: str, citations: list[str]) -> str:
+        result = generate_text(
+            prompt,
+            system_instruction=(
+                "You are the Lead Synthesizer of a Deep Research Agent Harness. "
+                "Produce an accurate, well-structured Markdown report grounded strictly in "
+                "the provided verified claims and evidence cards with [chunk_id] citations."
+            ),
+            settings=settings,
+        )
+        if result.value:
+            record_generation_metrics(
+                name="final-report-synthesis",
+                model=result.model,
+                input_data={"user_query": user_query, "citations": citations},
+                output_data={"final_report": result.value},
+                input_tokens=result.input_tokens or compactor.estimate_tokens(prompt),
+                output_tokens=result.output_tokens or compactor.estimate_tokens(result.value),
+            )
+        return result.value
 
     @observe(
         name="report-synthesizer",
@@ -183,95 +231,84 @@ def build_harness_graph(
         capture_output=False,
     )
     def synthesizer_node(state: HarnessState) -> dict[str, Any]:
-        citations = sorted(
-            {c.source_chunk_id for c in state.verified_claims}
-            | {cid for snap in state.snapshots for cid in snap.preserved_citations}
-        )
-        # Only gate-approved evidence may shape the report (summaries are not entailment-checked).
-        grounded_cards = grounded_evidence_cards(state.evidence_cards, state.verified_claims)
-        should_call_llm = use_llm if use_llm is not None else has_valid_gemini_key()
-        report = ""
+        with time_node_execution("synthesizer"):
+            citations = sorted(
+                {c.source_chunk_id for c in state.verified_claims}
+                | {cid for snap in state.snapshots for cid in snap.preserved_citations}
+            )
+            # Only gate-approved evidence may shape the report (summaries are not entailment-checked).
+            grounded_cards = grounded_evidence_cards(state.evidence_cards, state.verified_claims)
+            should_call_llm = use_llm if use_llm is not None else has_valid_gemini_key()
+            report = ""
 
-        if should_call_llm and (grounded_cards or state.verified_claims or state.snapshots):
-            cards_digest = "\n".join(
-                f"- [{c.sub_query_id}] {c.sub_query}: {c.summary}" for c in grounded_cards
-            )
-            snaps_digest = "\n".join(s.condensed_reasoning for s in state.snapshots)
-            claims_digest = "\n".join(
-                f"- {c.entity}.{c.attribute}: {c.value}"
-                f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
-                for c in state.verified_claims[:20]
-            )
-            prompt = (
-                f"Research Question: {state.user_query}\n\n"
-                f"Compacted Snapshots:\n{snaps_digest or 'None'}\n\n"
-                f"Structured Evidence Cards:\n{cards_digest or 'None'}\n\n"
-                f"Verified Claims:\n{claims_digest or 'None'}\n\n"
-                f"Write a structured, well-cited synthesis report answering the research question. "
-                f"Cite sources inline using [chunk_id]."
-            )
-            try:
-                result = generate_text(
-                    prompt,
-                    system_instruction=(
-                        "You are the Lead Synthesizer of a Deep Research Agent Harness. "
-                        "Produce an accurate, well-structured Markdown report grounded strictly in "
-                        "the provided verified claims and evidence cards with [chunk_id] citations."
-                    ),
-                    settings=settings,
+            if should_call_llm and (grounded_cards or state.verified_claims or state.snapshots):
+                cards_digest = "\n".join(
+                    f"- [{c.sub_query_id}] {c.sub_query}: {c.summary}" for c in grounded_cards
                 )
-                if result.value:
-                    report = result.value
-                    record_generation_metrics(
-                        name="final-report-synthesis",
-                        model=result.model,
-                        input_data={"user_query": state.user_query, "citations": citations},
-                        output_data={"final_report": report},
-                        input_tokens=result.input_tokens or compactor.estimate_tokens(prompt),
-                        output_tokens=result.output_tokens or compactor.estimate_tokens(report),
-                    )
-            except (RuntimeError, ValueError, OSError) as exc:
-                logger.warning("LLM report synthesis failed (%s); using template report.", exc)
-                report = ""
+                snaps_digest = "\n".join(s.condensed_reasoning for s in state.snapshots)
+                claims_digest = "\n".join(
+                    f"- {c.entity}.{c.attribute}: {c.value}"
+                    f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
+                    for c in state.verified_claims[:35]
+                )
+                prompt = (
+                    f"Research Question: {state.user_query}\n\n"
+                    f"Working Memory Scratchpad & Temporal Status:\n{state.scratchpad or 'None'}\n\n"
+                    f"Compacted Snapshots:\n{snaps_digest or 'None'}\n\n"
+                    f"Structured Evidence Cards:\n{cards_digest or 'None'}\n\n"
+                    f"Verified Claims:\n{claims_digest or 'None'}\n\n"
+                    f"Write a structured, well-cited synthesis report answering every part of the "
+                    f"research question. When the question asks for a derived financial ratio, "
+                    f"percentage, multi-year average, difference, or unit conversion (e.g. USD "
+                    f"millions to billions), explicitly compute the formula step-by-step from the "
+                    f"verified component figures and state both exact and rounded figures (to 1 and "
+                    f"2 decimal places). Cite all supporting verified sources inline using exact "
+                    f"[chunk_id] tags so every multi-hop hop has complete provenance."
+                )
+                try:
+                    report = _synthesize_with_llm(prompt, state.user_query, citations)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    logger.warning("LLM report synthesis failed (%s); using template report.", exc)
+                    report = ""
 
-        if not report:
-            card_lines = [
-                f"- **{c.sub_query_id} ({c.sub_query}):** {c.summary}" for c in grounded_cards
-            ]
-            claim_lines = [
-                f"- {c.entity}.{c.attribute}: {c.value}"
-                f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
-                for c in state.verified_claims[:20]
-            ]
-            snap_lines = [f"- {s.condensed_reasoning}" for s in state.snapshots]
-            findings_section = (
-                "\n".join(snap_lines + card_lines + claim_lines)
-                or "No verified evidence was found for this query."
-            )
-            report = (
-                f"### Deep Research Synthesis\n\n"
-                f"**Query:** {state.user_query}\n\n"
-                f"**Key Findings:**\n{findings_section}\n\n"
-                f"**Verified Claims ({len(state.verified_claims)}):** "
-                f"Grounded in chunks: {', '.join(citations) if citations else 'None'}."
-            )
+            if not report:
+                card_lines = [
+                    f"- **{c.sub_query_id} ({c.sub_query}):** {c.summary}" for c in grounded_cards
+                ]
+                claim_lines = [
+                    f"- {c.entity}.{c.attribute}: {c.value}"
+                    f"{f' (valid_from={c.valid_from})' if c.valid_from else ''} [{c.source_chunk_id}]"
+                    for c in state.verified_claims[:20]
+                ]
+                snap_lines = [f"- {s.condensed_reasoning}" for s in state.snapshots]
+                findings_section = (
+                    "\n".join(snap_lines + card_lines + claim_lines)
+                    or "No verified evidence was found for this query."
+                )
+                report = (
+                    f"### Deep Research Synthesis\n\n"
+                    f"**Query:** {state.user_query}\n\n"
+                    f"**Key Findings:**\n{findings_section}\n\n"
+                    f"**Verified Claims ({len(state.verified_claims)}):** "
+                    f"Grounded in chunks: {', '.join(citations) if citations else 'None'}."
+                )
 
-        token_est = compactor.compute_state_tokens(state)
-        update_span_io(
-            input_data={
-                "user_query": state.user_query,
-                "verified_claims_count": len(state.verified_claims),
-                "citations": citations,
-            },
-            output_data={
+            token_est = compactor.compute_state_tokens(state)
+            update_span_io(
+                input_data={
+                    "user_query": state.user_query,
+                    "verified_claims_count": len(state.verified_claims),
+                    "citations": citations,
+                },
+                output_data={
+                    "final_report": report,
+                    "current_token_estimate": token_est,
+                },
+            )
+            return {
                 "final_report": report,
                 "current_token_estimate": token_est,
-            },
-        )
-        return {
-            "final_report": report,
-            "current_token_estimate": token_est,
-        }
+            }
 
     def route_after_verification(
         state: HarnessState,
@@ -318,9 +355,29 @@ def build_harness_graph(
     capture_output=False,
 )
 def _execute_traced_graph(initial_state: HarnessState, **graph_kwargs: Any) -> dict[str, Any]:
-    """Internal helper wrapped in an `agent` root span."""
+    """Internal helper wrapped in an ``agent`` root span."""
     compiled = build_harness_graph(**graph_kwargs).compile()
     result = compiled.invoke(initial_state)
+    cards = result.get("evidence_cards", [])
+    snapshots = result.get("snapshots", [])
+    raw_discarded = sum(getattr(c, "raw_tokens_consumed", 0) for c in cards)
+    working_mem_tokens = int(result.get("current_token_estimate", 0))
+    trace_id, trace_url = get_active_trace_info()
+
+    collector = _get_collector()
+    if collector is not None:
+        collector.update_harness_stats(
+            compaction_count=len(snapshots),
+            raw_tokens_discarded=raw_discarded,
+            working_memory_tokens=working_mem_tokens,
+            trace_id=trace_id,
+            trace_url=trace_url,
+        )
+        tel_snap = collector.snapshot()
+        total_llm_tokens = tel_snap.total_tokens
+    else:
+        total_llm_tokens = 0
+
     update_span_io(
         input_data={
             "user_query": initial_state.user_query,
@@ -331,12 +388,15 @@ def _execute_traced_graph(initial_state: HarnessState, **graph_kwargs: Any) -> d
             "verified_claims_count": len(result.get("verified_claims", [])),
             "rejected_claims_count": len(result.get("rejected_claims", [])),
             "iteration_count": result.get("iteration_count", 0),
-            "current_token_estimate": result.get("current_token_estimate", 0),
+            "current_token_estimate": working_mem_tokens,
+            "total_llm_tokens": total_llm_tokens,
         },
         metadata={
             "sub_queries_count": len(result.get("sub_queries", [])),
-            "evidence_cards_count": len(result.get("evidence_cards", [])),
-            "snapshots_count": len(result.get("snapshots", [])),
+            "evidence_cards_count": len(cards),
+            "snapshots_count": len(snapshots),
+            "compaction_triggered": len(snapshots) > 0,
+            "raw_tokens_discarded": raw_discarded,
         },
     )
     return result
@@ -350,3 +410,14 @@ def run_harness_workflow(initial_state: HarnessState, **graph_kwargs: Any) -> di
         metadata={"initial_query": initial_state.user_query},
     ):
         return _execute_traced_graph(initial_state, **graph_kwargs)
+
+
+def run_harness_with_telemetry(
+    initial_state: HarnessState, **graph_kwargs: Any
+) -> tuple[dict[str, Any], RunTelemetry]:
+    """Execute the Deep Research Agent Harness and return ``(state_result, RunTelemetry)``."""
+    with collect_run_telemetry(
+        system_name="proposed_harness", session_id=initial_state.session_id
+    ) as collector:
+        result = run_harness_workflow(initial_state, **graph_kwargs)
+    return result, collector.snapshot()

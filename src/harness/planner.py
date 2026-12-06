@@ -50,8 +50,12 @@ class PlanDecompositionSchema(BaseModel):
         description="Brief explanation of how the user query and existing memory facts shaped the plan",
     )
     sub_queries: list[PlannedSubQueryItem] = Field(
-        ...,
-        description="1 to 4 independent sub-queries covering missing or ungrounded aspects of the user query",
+        default_factory=list,
+        description=(
+            "0 to 4 independent sub-queries covering missing or ungrounded aspects of the user "
+            "query. Return an empty list [] when Verified Facts in Temporal Semantic Memory "
+            "already completely answer the question."
+        ),
     )
 
 
@@ -82,7 +86,7 @@ _STOPWORDS = {
 
 
 _HISTORICAL_RE = re.compile(
-    r"\b(compare|comparison|versus|vs\.?|trend|change[sd]?|history|historical|evolution|evolve[sd]?|over time)\b",
+    r"\b(compare|comparison|versus|vs\.?|trend|change[sd]?|history|historical|evolution|evolve[sd]?|over time|superseded|baseline|initial|prior|previous|earlier)\b",
     re.IGNORECASE,
 )
 
@@ -101,13 +105,27 @@ class QueryPlanner:
 
     @staticmethod
     def _extract_candidate_entities(query: str) -> list[str]:
-        """Extract capitalized entity tokens/phrases for fast Temporal Memory lookup."""
-        tokens = re.findall(r"\b[A-Z][A-Za-z0-9_-]{1,}\b", query)
+        """Extract proper-noun company/entity phrases (including digit-prefixed names like '3M')."""
+        phrases = re.findall(
+            r"\b(?:[A-Z][A-Za-z0-9&_-]+|\d+[A-Z][A-Za-z0-9&_-]*)(?:\s+[A-Z][A-Za-z0-9&_-]+)*\b",
+            query,
+        )
         entities: list[str] = []
-        for tok in tokens:
-            if tok.lower() not in _STOPWORDS and tok not in entities:
-                entities.append(tok)
-        return entities[:5]
+        for phrase in phrases:
+            cleaned = phrase.strip()
+            words = [w for w in cleaned.split() if w.lower() not in _STOPWORDS]
+            if not words:
+                continue
+            cand = " ".join(words)
+            if len(cand) >= 2 and cand.lower() not in _STOPWORDS and cand not in entities:
+                entities.append(cand)
+            underscore_cand = "_".join(words)
+            if underscore_cand != cand and underscore_cand not in entities:
+                entities.append(underscore_cand)
+            for w in words:
+                if len(w) >= 2 and w.lower() not in _STOPWORDS and w not in entities:
+                    entities.append(w)
+        return entities[:12]
 
     @staticmethod
     def is_historical_query(query: str) -> bool:
@@ -250,8 +268,19 @@ class QueryPlanner:
             )
         else:
             task_instruction = (
-                f"Decompose the remaining research needs into 2 to {self.max_sub_queries} "
-                "independent, specific sub-queries suitable for hybrid dense+BM25 search."
+                "Check Verified Facts in Temporal Semantic Memory carefully:\n"
+                "- Return an EMPTY sub_queries list ([]) ONLY if memory ALREADY covers every "
+                "requested company/entity AND already contains both the historical SUPERSEDED "
+                "baseline and the latest ACTIVE filing figure needed by the question.\n"
+                "- If the user asks about a newer fiscal year or the 'latest / most recent' "
+                "filing that has NOT been verified in memory yet, return 1 focused sub-query "
+                "searching for that company's latest 10-K/10-Q financial statement.\n"
+                "- Otherwise, decompose multi-hop or multi-statement questions into 2 to "
+                f"{self.max_sub_queries} independent sub-queries (e.g. one per company or per "
+                "financial statement). In each query_text, include the explicit 4-digit year and "
+                "standard US GAAP 10-K headings ('Consolidated Balance Sheets' for statement of "
+                "financial position, 'Consolidated Statements of Income Operations' for P&L, and "
+                "'Consolidated Statements of Cash Flows')."
             )
         prompt = (
             f"User Research Query: {state.user_query}\n\n"
@@ -344,20 +373,32 @@ class QueryPlanner:
 
         planner_note = ""
         tasks: list[SubQueryTask] = []
+        llm_satisfied_from_memory = False
         if self._should_use_llm():
             try:
                 tasks, planner_note = self._decompose_with_llm(state, known_facts, next_iter)
+                has_superseded = any(
+                    str(f.get("status", "")).upper() == "SUPERSEDED" for f in known_facts
+                )
+                if (
+                    not tasks
+                    and known_facts
+                    and has_superseded
+                    and self.is_historical_query(state.user_query)
+                    and not state.verification_feedback
+                ):
+                    llm_satisfied_from_memory = True
             except (ValidationError, RuntimeError, ValueError, OSError) as exc:
                 logger.warning("LLM planner failed (%s); using heuristic decomposition.", exc)
                 tasks = []
 
-        if not tasks and state.verification_feedback:
+        if not tasks and not llm_satisfied_from_memory and state.verification_feedback:
             tasks = self._refine_failed_queries(state.verification_feedback, next_iter)
             planner_note = (
                 f"Self-correction round {next_iter}: re-planned {len(tasks)} sub-queries that "
                 "produced no verified evidence."
             )
-        if not tasks:
+        if not tasks and not llm_satisfied_from_memory:
             tasks = self._heuristic_decompose(state.user_query, known_facts, next_iter)
             planner_note = (
                 f"Decomposed query into {len(tasks)} sub-queries "
