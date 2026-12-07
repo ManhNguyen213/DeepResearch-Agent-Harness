@@ -352,4 +352,23 @@ def test_symmetric_working_context_budget_evicts_react_history_while_harness_ret
     assert "EARLY_TURN1_BASELINE_100M_USD" in out_harness.final_report
 
 
+def test_normalize_financial_markdown_cleans_latex_and_preserves_currency() -> None:
+    """Stray LaTeX commands convert to clean Markdown while '$...' currency remains intact."""
+    from src.harness.graph import normalize_financial_markdown
+
+    raw = (
+        "3M reported $15,754 million in current assets and $5,280 million in inventories.\n"
+        "$$\\text{Quick Ratio} = \\frac{15,754 - 5,280}{10,936} \\approx 0.96$$\n"
+        "Verizon cash stood at \\$2,605 million (\\text{FY2022})."
+    )
+    cleaned = normalize_financial_markdown(raw)
+    assert "$$" not in cleaned
+    assert "\\frac" not in cleaned
+    assert "\\text" not in cleaned
+    assert "(15,754 - 5,280) / (10,936)" in cleaned
+    assert "$15,754 million in current assets and $5,280 million" in cleaned
+    assert "$2,605 million" in cleaned
+
+
+
 

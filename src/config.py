@@ -28,7 +28,7 @@ class HarnessSettings(BaseSettings):
         description="Master switch: when False the Harness never calls the Gemini API (offline/tests)",
     )
     llm_timeout_seconds: float = Field(
-        default=45.0,
+        default=20.0,
         gt=0,
         description="Per-call timeout for a single Gemini request before failing over to the next model",
     )

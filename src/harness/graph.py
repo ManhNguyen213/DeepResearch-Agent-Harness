@@ -18,6 +18,7 @@ Design Rationale:
 """
 
 import logging
+import re
 from typing import Any, Literal
 
 from langgraph.graph import END, START, StateGraph
@@ -55,6 +56,47 @@ from src.schemas.state import (
 )
 
 logger = logging.getLogger(__name__)
+
+_TEXT_CMD_RE = re.compile(r"\\(?:text|textbf|textrm|mathrm|mathbf)\{([^{}]*)\}")
+_FRAC_CMD_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
+_DISPLAY_MATH_RE = re.compile(r"\$\$\s*(.*?)\s*\$\$", re.DOTALL)
+
+
+def normalize_financial_markdown(text: str) -> str:
+    """Convert stray LaTeX math syntax into clean plain-Markdown formulas while preserving '$' currency."""
+    if not text:
+        return text
+    cleaned = text
+    for _ in range(3):
+        cleaned = _TEXT_CMD_RE.sub(r"\1", cleaned)
+    for _ in range(3):
+        cleaned = _FRAC_CMD_RE.sub(r"(\1) / (\2)", cleaned)
+
+    cleaned = _DISPLAY_MATH_RE.sub(
+        lambda m: f"\n```text\n{m.group(1).strip()}\n```\n",
+        cleaned,
+    )
+    replacements = (
+        ("\\left(", "("),
+        ("\\right)", ")"),
+        ("\\left[", "["),
+        ("\\right]", "]"),
+        ("\\times", " * "),
+        ("\\cdot", " * "),
+        ("\\div", " / "),
+        ("\\approx", "≈"),
+        ("\\leq", "<="),
+        ("\\geq", ">="),
+        ("\\le", "<="),
+        ("\\ge", ">="),
+        ("\\%", "%"),
+        ("\\$", "$"),
+    )
+    for src, dst in replacements:
+        cleaned = cleaned.replace(src, dst)
+    cleaned = re.sub(r"\\\s*\[(.*?)\\\s*\]", lambda m: f"`{m.group(1).strip()}`", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"\\\s*\((.*?)\\\s*\)", lambda m: f"`{m.group(1).strip()}`", cleaned)
+    return cleaned.strip()
 
 
 def build_harness_graph(
@@ -209,20 +251,26 @@ def build_harness_graph(
             system_instruction=(
                 "You are the Lead Synthesizer of a Deep Research Agent Harness. "
                 "Produce an accurate, well-structured Markdown report grounded strictly in "
-                "the provided verified claims and evidence cards with [chunk_id] citations."
+                "the provided verified claims and evidence cards with [chunk_id] citations. "
+                "Formatting rules: DO NOT use LaTeX math syntax (never write '$$', '\\[', "
+                "'\\(', '\\frac', '\\text', or '\\approx'). Write all financial formulas and "
+                "calculations in clean plain-text Markdown or inline/fenced code blocks "
+                "(e.g., `Quick Ratio = (15,754 - 5,280) / 10,936 = 0.96`) and write currency "
+                "values naturally (e.g., `$15,754 million`)."
             ),
             settings=settings,
         )
-        if result.value:
+        cleaned_out = normalize_financial_markdown(result.value) if result.value else ""
+        if cleaned_out:
             record_generation_metrics(
                 name="final-report-synthesis",
                 model=result.model,
                 input_data={"user_query": user_query, "citations": citations},
-                output_data={"final_report": result.value},
+                output_data={"final_report": cleaned_out},
                 input_tokens=result.input_tokens or compactor.estimate_tokens(prompt),
-                output_tokens=result.output_tokens or compactor.estimate_tokens(result.value),
+                output_tokens=result.output_tokens or compactor.estimate_tokens(cleaned_out),
             )
-        return result.value
+        return cleaned_out
 
     @observe(
         name="report-synthesizer",
@@ -261,9 +309,14 @@ def build_harness_graph(
                     f"research question. When the question asks for a derived financial ratio, "
                     f"percentage, multi-year average, difference, or unit conversion (e.g. USD "
                     f"millions to billions), explicitly compute the formula step-by-step from the "
-                    f"verified component figures and state both exact and rounded figures (to 1 and "
-                    f"2 decimal places). Cite all supporting verified sources inline using exact "
-                    f"[chunk_id] tags so every multi-hop hop has complete provenance."
+                    f"verified component figures, state the exact figure and the rounded figure "
+                    f"using the precision requested by the question (defaulting to 2 decimal "
+                    f"places for ratios and 1 decimal place for percentages), and always evaluate "
+                    f"thresholds against the exact figure rather than a coarser rounded value. "
+                    f"Do NOT use LaTeX math syntax ('$$', '\\frac', '\\text'); express formulas "
+                    f"in plain Markdown or code blocks (e.g. `Ratio = (A - B) / C = 0.96`). "
+                    f"Cite all supporting verified sources inline using exact [chunk_id] tags "
+                    f"so every multi-hop hop has complete provenance."
                 )
                 try:
                     report = _synthesize_with_llm(prompt, state.user_query, citations)

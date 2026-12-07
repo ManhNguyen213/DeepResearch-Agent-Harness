@@ -49,6 +49,9 @@ _FALLBACK_MODELS = (
 )
 # Models that hit a hard daily quota ('requests per day') in this process are skipped on later calls
 _daily_exhausted_models: set[str] = set()
+# Models hitting temporary 503 overload or request timeout are cooled down briefly (monotonic timestamp)
+_model_cooldown_until: dict[str, float] = {}
+_OVERLOAD_COOLDOWN_SECONDS = 90.0
 
 
 class LLMResult(NamedTuple):
@@ -140,13 +143,22 @@ def _disable_sdk_retries(client: Any) -> None:
         logger.warning("Could not disable SDK retries (%s); failover may be slower.", exc)
 
 
-def _candidate_models(primary: str) -> list[str]:
+def _candidate_models(primary: str, *, honor_cooldown: bool = False) -> list[str]:
     all_cands = [primary]
     for m in _FALLBACK_MODELS:
         if m not in all_cands:
             all_cands.append(m)
-    active = [m for m in all_cands if m not in _daily_exhausted_models]
-    return active or all_cands
+    now = time.monotonic()
+    active = [
+        m
+        for m in all_cands
+        if m not in _daily_exhausted_models
+        and (not honor_cooldown or _model_cooldown_until.get(m, 0.0) <= now)
+    ]
+    if active:
+        return active
+    not_daily = [m for m in all_cands if m not in _daily_exhausted_models]
+    return not_daily or all_cands
 
 
 _RETRY_IN_RE = re.compile(r"retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
@@ -209,7 +221,7 @@ def _invoke_with_fallback(
     for round_idx in range(max_backoff_rounds + 1):
         saw_transient = False
         transient_exc: BaseException | None = None
-        for candidate in _candidate_models(primary_model):
+        for candidate in _candidate_models(primary_model, honor_cooldown=max_backoff_rounds > 0):
             try:
                 interaction = client.interactions.create(
                     **base_kwargs, model=candidate, timeout=timeout_sec
@@ -227,6 +239,13 @@ def _invoke_with_fallback(
                     if _is_transient_cascade_error(exc):
                         saw_transient = True
                         transient_exc = exc
+                        if max_backoff_rounds > 0 and any(
+                            k in err_str
+                            for k in ("503", "service_unavailable", "high demand", "timed out", "timeout")
+                        ):
+                            _model_cooldown_until[candidate] = (
+                                time.monotonic() + _OVERLOAD_COOLDOWN_SECONDS
+                            )
                     logger.warning(
                         "Model %s failed (%s); trying next fallback model.", candidate, exc
                     )
